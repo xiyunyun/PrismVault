@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
@@ -90,9 +91,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     internalDragAssetIds,
     setInternalDragAssetIds,
     updateState,
-    deleteThumbsOnRemoveSource,
     openSettings,
     openDuplicates,
+    requestRemoveSource,
     refreshAll,
     showToast,
     confirm
@@ -122,9 +123,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       internalDragAssetIds: s.internalDragAssetIds,
       setInternalDragAssetIds: s.setInternalDragAssetIds,
       updateState: s.updateState,
-      deleteThumbsOnRemoveSource: s.settings.deleteThumbsOnRemoveSource,
       openSettings: s.openSettings,
       openDuplicates: s.openDuplicates,
+      requestRemoveSource: s.requestRemoveSource,
       refreshAll: s.refreshAll,
       showToast: s.showToast,
       confirm: s.confirm
@@ -336,28 +337,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
 
   const handleRemoveSource = async (src: SourceRoot) => {
     setSourceContextMenu(null)
-    const willCleanThumbs = deleteThumbsOnRemoveSource
-    const ok = await confirm({
-      title: `移除索引目录「${src.alias}」`,
-      message: `确定从 PrismVault 中移除索引源「${src.alias}」吗？`,
-      detail: willCleanThumbs
-        ? '将移除该目录的索引记录、备注与分组关联，并同步清理对应缩略图缓存（可在「设置 → 媒体与缓存」中关闭）；绝不会删除硬盘上的任何原始文件。'
-        : '仅移除该目录的索引记录、备注与分组关联，保留已生成的缩略图缓存（可在「设置 → 媒体与缓存」中开启自动清理）；绝不会删除硬盘上的任何原始文件。',
-      confirmText: '确认移除',
-      variant: 'danger'
-    })
-    if (!ok) return
-
-    const res = await window.api.sources.remove(src.id)
-    if (rootId === src.id) {
-      setRootId(null)
-    }
-    showToast(
-      res && res.removedThumbs > 0
-        ? `已移除索引目录「${src.alias}」，并清理 ${res.removedThumbs} 个缩略图缓存`
-        : `已移除索引目录「${src.alias}」`
-    )
-    await refreshAll()
+    await requestRemoveSource(src)
   }
 
   const handleSaveGroupModal = async (e: React.FormEvent) => {
@@ -1372,8 +1352,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                         e.stopPropagation()
                         const menuW = 240
                         const menuH = 192
-                        const x = Math.min(e.clientX, window.innerWidth - menuW - 8)
-                        const y = Math.min(e.clientY, window.innerHeight - menuH - 8)
+                        const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8))
+                        const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8))
                         setSourceContextMenu({ x, y, source: src })
                       }}
                       className="group relative flex items-center gap-2 h-9 px-3 rounded-lg text-sm cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
@@ -1423,7 +1403,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                             handleRemoveSource(src)
                           }}
                           className="p-1 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
-                          title="移除索引源（不删原文件）"
+                          title={src.isClipboardRoot ? '移除剪贴板导入索引源...' : '移除索引源（不删原文件）'}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1533,166 +1513,174 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       </div>
 
       {/* Source Directory Right-Click Context Menu */}
-      {sourceContextMenu && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-60 rounded-lg border py-1.5 shadow-2xl text-sm"
-          style={{
-            left: `${sourceContextMenu.x}px`,
-            top: `${sourceContextMenu.y}px`,
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-strong)'
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => handleConvertSourceToGroups(sourceContextMenu.source)}
-            className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left font-medium"
-            style={{ color: 'var(--accent)' }}
-          >
-            <FolderTree className="w-4 h-4 shrink-0" />
-            <span className="truncate">转换为自定义分组结构</span>
-          </button>
-
-          <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-
-          <button
-            type="button"
-            onClick={() => {
-              const s = sourceContextMenu.source
-              setSourceContextMenu(null)
-              window.api.sources.scan(s.id)
-              showToast(`正在同步「${s.alias}」...`)
-            }}
-            className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            <RefreshCw className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
-            <span>重新扫描此目录</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              const s = sourceContextMenu.source
-              setSourceContextMenu(null)
-              window.api.system.openExternal(s.path)
-            }}
-            className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            <FolderOpen className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
-            <span>在资源管理器中打开</span>
-          </button>
-
-          <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-
-          <button
-            type="button"
-            onClick={() => handleRemoveSource(sourceContextMenu.source)}
-            className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-red-500/15 cursor-pointer text-left font-medium"
-            style={{ color: 'var(--danger)' }}
-          >
-            <Trash2 className="w-4 h-4 shrink-0" />
-            <span>移除此索引源（不删原文件）</span>
-          </button>
-        </div>
-      )}
-
-      {/* Create / Edit Group Mini Dialog */}
-      {groupModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px]"
-          onClick={() => setGroupModal(null)}
-        >
-          <form
+      {sourceContextMenu &&
+        createPortal(
+          <div
             onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSaveGroupModal}
-            className="w-96 rounded-xl border p-5 shadow-2xl space-y-4"
+            className="fixed z-[95] w-60 rounded-lg border py-1.5 shadow-2xl text-sm"
             style={{
+              left: `${sourceContextMenu.x}px`,
+              top: `${sourceContextMenu.y}px`,
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-strong)'
             }}
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {groupModal.mode === 'create'
-                  ? groupModal.parentId != null
-                    ? '新建子分组'
-                    : '新建自定义分组'
-                  : '编辑分组'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setGroupModal(null)}
-                className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => handleConvertSourceToGroups(sourceContextMenu.source)}
+              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left font-medium"
+              style={{ color: 'var(--accent)' }}
+            >
+              <FolderTree className="w-4 h-4 shrink-0" />
+              <span className="truncate">转换为自定义分组结构</span>
+            </button>
 
-            <div>
-              <label className="block text-xs mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                分组名称
-              </label>
-              <input
-                ref={groupInputRef}
-                type="text"
-                autoFocus
-                value={groupModal.name}
-                onChange={(e) => setGroupModal({ ...groupModal, name: e.target.value })}
-                placeholder="例如：参考图、剪辑BGM、项目文档..."
-                className="w-full h-9 px-3 rounded-md border text-sm outline-none select-text focus:border-[var(--accent)]"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-            </div>
+            <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
 
-            <div>
-              <label className="block text-xs mb-2" style={{ color: 'var(--text-secondary)' }}>
-                标识颜色
-              </label>
-              <div className="flex flex-wrap gap-2.5">
-                {GROUP_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setGroupModal({ ...groupModal, color: c })}
-                    className="w-7 h-7 rounded-full cursor-pointer transition-transform hover:scale-110"
-                    style={{
-                      backgroundColor: c,
-                      outline: groupModal.color === c ? '2px solid var(--text-primary)' : 'none',
-                      outlineOffset: '2px'
-                    }}
-                  />
-                ))}
+            <button
+              type="button"
+              onClick={() => {
+                const s = sourceContextMenu.source
+                setSourceContextMenu(null)
+                window.api.sources.scan(s.id)
+                showToast(`正在同步「${s.alias}」...`)
+              }}
+              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <RefreshCw className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              <span>重新扫描此目录</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const s = sourceContextMenu.source
+                setSourceContextMenu(null)
+                window.api.system.openExternal(s.path)
+              }}
+              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <FolderOpen className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              <span>在资源管理器中打开</span>
+            </button>
+
+            <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+
+            <button
+              type="button"
+              onClick={() => handleRemoveSource(sourceContextMenu.source)}
+              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-red-500/15 cursor-pointer text-left font-medium"
+              style={{ color: 'var(--danger)' }}
+            >
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span>
+                {sourceContextMenu.source.isClipboardRoot
+                  ? '移除此索引源...'
+                  : '移除此索引源（不删原文件）'}
+              </span>
+            </button>
+          </div>,
+          document.body
+        )}
+
+      {/* Create / Edit Group Mini Dialog */}
+      {groupModal &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/50 backdrop-blur-[2px]"
+            onClick={() => setGroupModal(null)}
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleSaveGroupModal}
+              className="w-96 rounded-xl border p-5 shadow-2xl space-y-4"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-strong)'
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {groupModal.mode === 'create'
+                    ? groupModal.parentId != null
+                      ? '新建子分组'
+                      : '新建自定义分组'
+                    : '编辑分组'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setGroupModal(null)}
+                  className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            </div>
 
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setGroupModal(null)}
-                className="h-9 px-4 rounded-md text-sm hover:bg-[var(--bg-hover)] cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={!groupModal.name.trim()}
-                className="h-9 px-4 rounded-md text-sm font-medium text-white disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent-solid)' }}
-              >
-                确定
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div>
+                <label className="block text-xs mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  分组名称
+                </label>
+                <input
+                  ref={groupInputRef}
+                  type="text"
+                  autoFocus
+                  value={groupModal.name}
+                  onChange={(e) => setGroupModal({ ...groupModal, name: e.target.value })}
+                  placeholder="例如：参考图、剪辑BGM、项目文档..."
+                  className="w-full h-9 px-3 rounded-md border text-sm outline-none select-text focus:border-[var(--accent)]"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs mb-2" style={{ color: 'var(--text-secondary)' }}>
+                  标识颜色
+                </label>
+                <div className="flex flex-wrap gap-2.5">
+                  {GROUP_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setGroupModal({ ...groupModal, color: c })}
+                      className="w-7 h-7 rounded-full cursor-pointer transition-transform hover:scale-110"
+                      style={{
+                        backgroundColor: c,
+                        outline: groupModal.color === c ? '2px solid var(--text-primary)' : 'none',
+                        outlineOffset: '2px'
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setGroupModal(null)}
+                  className="h-9 px-4 rounded-md text-sm hover:bg-[var(--bg-hover)] cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={!groupModal.name.trim()}
+                  className="h-9 px-4 rounded-md text-sm font-medium text-white disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent-solid)' }}
+                >
+                  确定
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
     </aside>
   )
 }

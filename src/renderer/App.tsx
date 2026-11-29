@@ -7,9 +7,12 @@ import { TopToolbar } from './components/TopToolbar'
 import { AssetCanvas } from './components/AssetCanvas'
 import { InlinePreview } from './components/InlinePreview'
 import { CompareView } from './components/CompareView'
+import { VideoCompareView } from './components/VideoCompareView'
 import { RightInspector } from './components/RightInspector'
 import { ConfirmDialog } from './components/ConfirmDialog'
+import { ClipboardSourceRemoveDialog } from './components/ClipboardSourceRemoveDialog'
 import { ImportConflictDialog } from './components/ImportConflictDialog'
+import { ImageConvertModal } from './components/ImageConvertModal'
 import { UpdateModal, WhatsNewModal } from './components/UpdateModal'
 import { DuplicateFinderModal } from './components/DuplicateFinderModal'
 import { useLibraryStore } from './store/useLibraryStore'
@@ -66,6 +69,7 @@ const MainWorkspaceApp: React.FC = () => {
     rightPanelOpen,
     previewAssetId,
     compareAssetIds,
+    compareMediaType,
     settingsOpen,
     backdropStyle,
     backdropMotion,
@@ -86,6 +90,10 @@ const MainWorkspaceApp: React.FC = () => {
       rightPanelOpen: s.rightPanelOpen,
       previewAssetId: s.previewAssetId,
       compareAssetIds: s.compareAssetIds,
+      compareMediaType:
+        s.compareAssetIds.length >= 2
+          ? (s.assets.find((a) => a.id === s.compareAssetIds[0])?.mediaType ?? null)
+          : null,
       settingsOpen: s.settingsOpen,
       backdropStyle: s.settings.backdropStyle,
       backdropMotion: s.settings.backdropMotion,
@@ -310,7 +318,15 @@ const MainWorkspaceApp: React.FC = () => {
       if (isEditing) return
 
       const state = useLibraryStore.getState()
-      if (state.confirmDialog != null || state.importConflictDialog != null || state.updateModalOpen || state.whatsNewOpen) return
+      if (
+        state.confirmDialog != null ||
+        state.clipboardRemoveDialog != null ||
+        state.importConflictDialog != null ||
+        state.convertAssetIds.length > 0 ||
+        state.updateModalOpen ||
+        state.whatsNewOpen
+      )
+        return
       if (state.settingsOpen) {
         if (e.key === 'Escape') state.closeSettings()
         return
@@ -372,10 +388,14 @@ const MainWorkspaceApp: React.FC = () => {
         state.selectedIds.length <= 4
       ) {
         const idSet = new Set(state.selectedIds)
-        const imgs = state.assets.filter((a) => idSet.has(a.id) && a.mediaType === 'image')
-        if (imgs.length >= 2) {
-          e.preventDefault()
-          state.openCompare(imgs.map((a) => a.id))
+        const selected = state.assets.filter((a) => idSet.has(a.id))
+        if (selected.length >= 2 && selected.length <= 4) {
+          const allImages = selected.every((a) => a.mediaType === 'image')
+          const allVideos = selected.every((a) => a.mediaType === 'video')
+          if (allImages || allVideos) {
+            e.preventDefault()
+            state.openCompare(selected.map((a) => a.id))
+          }
         }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault()
@@ -531,7 +551,7 @@ const MainWorkspaceApp: React.FC = () => {
           {!isCanvasHidden && <TopToolbar />}
           <AssetCanvas hidden={isCanvasHidden} />
           {isPreviewing && <InlinePreview />}
-          {isComparing && <CompareView />}
+          {isComparing && (compareMediaType === 'video' ? <VideoCompareView /> : <CompareView />)}
         </div>
 
         {rightPanelOpen && (
@@ -595,7 +615,9 @@ const MainWorkspaceApp: React.FC = () => {
       <UpdateModal />
       <WhatsNewModal />
       <ConfirmDialog />
+      <ClipboardSourceRemoveDialog />
       <ImportConflictDialog />
+      <ImageConvertModal />
 
       {/* Toast Notification */}
       {toast && (

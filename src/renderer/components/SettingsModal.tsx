@@ -44,6 +44,7 @@ import { AppLogo } from './AppLogo'
 import type {
   BackdropStyle,
   CacheStats,
+  ClipboardRemoveAction,
   ClipboardStats,
   EagleInspectResult,
   EagleMigrationProgress,
@@ -79,6 +80,7 @@ export const SettingsModal: React.FC = () => {
     appInfo,
     updateState,
     setUpdateState,
+    requestRemoveSource,
     refreshAll,
     showToast,
     confirm
@@ -93,6 +95,7 @@ export const SettingsModal: React.FC = () => {
       appInfo: s.appInfo,
       updateState: s.updateState,
       setUpdateState: s.setUpdateState,
+      requestRemoveSource: s.requestRemoveSource,
       refreshAll: s.refreshAll,
       showToast: s.showToast,
       confirm: s.confirm
@@ -111,7 +114,7 @@ export const SettingsModal: React.FC = () => {
   const [movingClipboard, setMovingClipboard] = useState(false)
   const [shortcutError, setShortcutError] = useState<string | null>(null)
 
-  const displayVersion = appInfo?.version || updateState?.currentVersion || '0.6.0'
+  const displayVersion = appInfo?.version || updateState?.currentVersion || '0.7.0'
   const installTypeLabel =
     (appInfo?.installType || updateState?.installType) === 'installer'
       ? '安装版'
@@ -482,29 +485,14 @@ export const SettingsModal: React.FC = () => {
                             <button
                               type="button"
                               onClick={async () => {
-                                const willCleanThumbs = settings.deleteThumbsOnRemoveSource
-                                const ok = await confirm({
-                                  title: `移除索引目录「${src.alias}」`,
-                                  message: `确定从 PrismVault 中移除索引源「${src.alias}」吗？`,
-                                  detail: willCleanThumbs
-                                    ? '将移除该目录的索引记录、备注与分组关联，并同步清理对应缩略图缓存（可在「媒体与缓存」中关闭）；绝不会删除硬盘上的任何原始文件。'
-                                    : '仅移除该目录的索引记录、备注与分组关联，保留已生成的缩略图缓存（可在「媒体与缓存」中开启自动清理）；绝不会删除硬盘上的任何原始文件。',
-                                  confirmText: '确认移除',
-                                  variant: 'danger'
-                                })
-                                if (!ok) return
-                                const res = await window.api.sources.remove(src.id)
-                                showToast(
-                                  res && res.removedThumbs > 0
-                                    ? `已移除索引目录「${src.alias}」，并清理 ${res.removedThumbs} 个缩略图缓存`
-                                    : `已移除索引目录「${src.alias}」`
-                                )
-                                await loadSystemStats()
-                                await refreshAll()
+                                const removed = await requestRemoveSource(src)
+                                if (removed) {
+                                  await loadSystemStats()
+                                }
                               }}
                               className="h-8 w-8 rounded-md border flex items-center justify-center hover:bg-red-500/15 cursor-pointer"
                               style={{ borderColor: 'var(--border-subtle)', color: 'var(--danger)' }}
-                              title="移除索引源（不删原文件）"
+                              title={src.isClipboardRoot ? '移除剪贴板导入索引源...' : '移除索引源（不删原文件）'}
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -1024,6 +1012,55 @@ export const SettingsModal: React.FC = () => {
                         <span>恢复默认</span>
                       </button>
                     )}
+                  </div>
+
+                  {/* Clipboard Source Removal Local File Policy */}
+                  <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          移除剪贴板导入索引源时的本地文件处理
+                        </div>
+                        <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
+                          仅针对 PrismVault 托管的「剪贴板导入」目录生效；普通磁盘索引目录永远绝不删除原文件
+                        </div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'ask', label: '每次弹窗询问（默认）' },
+                          { id: 'keep_files', label: '仅移除索引，保留本地文件' },
+                          { id: 'trash_files', label: '同时将本地文件移至回收站' }
+                        ] as Array<{ id: ClipboardRemoveAction; label: string }>
+                      ).map((opt) => {
+                        const active = (settings.clipboardRemoveFilePolicy ?? 'ask') === opt.id
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={async () => {
+                              await updateSettings({ clipboardRemoveFilePolicy: opt.id })
+                              showToast(`已切换为「${opt.label}」`, 'success')
+                            }}
+                            className="h-9 px-3 rounded-lg border text-xs font-medium text-left flex items-center gap-2 cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: active ? 'var(--bg-active)' : 'var(--bg-surface)',
+                              borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
+                              color: active ? 'var(--accent)' : 'var(--text-secondary)'
+                            }}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: active ? 'var(--accent)' : 'var(--border-strong)'
+                              }}
+                            />
+                            <span className="truncate">{opt.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
                 </div>
               </>

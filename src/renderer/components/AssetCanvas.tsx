@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import {
   Check,
   ChevronRight,
   Columns2,
   Copy,
+  Eraser,
   Eye,
   ExternalLink,
   EyeOff,
@@ -14,6 +16,8 @@ import {
   Heart,
   Image as ImageIcon,
   Plus,
+  RefreshCw,
+  Search,
   SearchX,
   Tag,
   Trash2,
@@ -22,7 +26,7 @@ import {
 import { useLibraryStore } from '../store/useLibraryStore'
 import { AssetCard } from './AssetCard'
 import { AppLogo } from './AppLogo'
-import { getFileMediaUrl, GROUP_COLORS } from '../utils/mediaUrl'
+import { flattenGroupTree, getFileMediaUrl, GROUP_COLORS } from '../utils/mediaUrl'
 import { isPdfExt } from '@shared/mediaTypes'
 import type { Asset, GridAspectRatio, GroupNode } from '@shared/types'
 
@@ -110,6 +114,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     setPreviewAssetId,
     toggleFavorite,
     openCompare,
+    openImageConvert,
     setInternalDragAssetIds,
     resetFilters,
     playingAudioId,
@@ -139,6 +144,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       setPreviewAssetId: s.setPreviewAssetId,
       toggleFavorite: s.toggleFavorite,
       openCompare: s.openCompare,
+      openImageConvert: s.openImageConvert,
       setInternalDragAssetIds: s.setInternalDragAssetIds,
       resetFilters: s.resetFilters,
       playingAudioId: s.playingAudioId,
@@ -151,6 +157,8 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
 
   const containerRef = useRef<HTMLDivElement>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
+  const mainMenuRef = useRef<HTMLDivElement>(null)
+  const closeGroupMenuTimerRef = useRef<number | null>(null)
   const quickGroupInputRef = useRef<HTMLInputElement>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const savedScrollTopRef = useRef(0)
@@ -158,6 +166,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
   const [viewport, setViewport] = useState({ width: 900, height: 700 })
   const [scrollTop, setScrollTop] = useState(0)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
+  const [groupMenuSearch, setGroupMenuSearch] = useState('')
   const [quickCreateGroup, setQuickCreateGroup] = useState<QuickCreateGroupState | null>(null)
   const [creatingGroup, setCreatingGroup] = useState(false)
 
@@ -205,8 +214,29 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     }
   }, [hidden])
 
+  const cancelCloseGroupMenu = useCallback(() => {
+    if (closeGroupMenuTimerRef.current != null) {
+      window.clearTimeout(closeGroupMenuTimerRef.current)
+      closeGroupMenuTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleCloseGroupMenu = useCallback(() => {
+    cancelCloseGroupMenu()
+    closeGroupMenuTimerRef.current = window.setTimeout(() => {
+      closeGroupMenuTimerRef.current = null
+      setContextMenu((prev) =>
+        prev && prev.groupMenuOpen ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : prev
+      )
+    }, 120)
+  }, [cancelCloseGroupMenu])
+
   useEffect(() => {
-    if (!contextMenu) return
+    if (!contextMenu) {
+      cancelCloseGroupMenu()
+      setGroupMenuSearch('')
+      return
+    }
     const onPointerDown = (e: MouseEvent) => {
       if (contextMenuRef.current?.contains(e.target as Node)) return
       setContextMenu(null)
@@ -227,7 +257,16 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [Boolean(contextMenu)])
+  }, [Boolean(contextMenu), cancelCloseGroupMenu])
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !mainMenuRef.current) return
+    const rect = mainMenuRef.current.getBoundingClientRect()
+    const maxTop = Math.max(VIEWPORT_PAD, window.innerHeight - rect.height - VIEWPORT_PAD)
+    if (contextMenu.y > maxTop) {
+      setContextMenu((prev) => (prev ? { ...prev, y: maxTop } : null))
+    }
+  }, [contextMenu?.x, contextMenu?.y, contextMenu?.asset.id])
 
   useEffect(() => {
     if (!quickCreateGroup) return
@@ -265,6 +304,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
 
   useEffect(() => {
     return () => {
+      cancelCloseGroupMenu()
       if (scrollRafRef.current != null) {
         cancelAnimationFrame(scrollRafRef.current)
       }
@@ -273,7 +313,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
         audioRef.current.src = ''
       }
     }
-  }, [])
+  }, [cancelCloseGroupMenu])
 
   const { layoutItems, totalHeight, maxItemHeight } = useMemo(() => {
     const innerWidth = Math.max(220, viewport.width - PADDING * 2)
@@ -465,7 +505,9 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       if (!curSelected.includes(asset.id)) {
         selectAsset(asset.id)
       }
-      const menuH = 340
+      cancelCloseGroupMenu()
+      setGroupMenuSearch('')
+      const menuH = 460
       const x = Math.max(VIEWPORT_PAD, Math.min(e.clientX, window.innerWidth - MAIN_MENU_W - VIEWPORT_PAD))
       const y = Math.max(VIEWPORT_PAD, Math.min(e.clientY, window.innerHeight - menuH - VIEWPORT_PAD))
       setContextMenu({
@@ -477,7 +519,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
         columnAnchorYs: []
       })
     },
-    [selectAsset]
+    [selectAsset, cancelCloseGroupMenu]
   )
 
   const handleToggleAudioPlay = useCallback(
@@ -578,6 +620,18 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     const idSet = new Set(ids)
     return assets.filter((a) => idSet.has(a.id))
   }, [contextMenu, selectedSet, selectedIds, assets])
+
+  const notedContextAssets = useMemo(
+    () => contextTargetAssets.filter((a) => Boolean(a.note && a.note.trim().length > 0)),
+    [contextTargetAssets]
+  )
+
+  const flatGroupEntries = useMemo(() => flattenGroupTree(groups), [groups])
+  const filteredGroupMatches = useMemo(() => {
+    const q = groupMenuSearch.trim().toLowerCase()
+    if (!q) return []
+    return flatGroupEntries.filter((g) => g.fullPath.toLowerCase().includes(q) || g.name.toLowerCase().includes(q))
+  }, [flatGroupEntries, groupMenuSearch])
 
   return (
     <main
@@ -764,625 +818,756 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       )}
 
       {/* Right-click Context Menu + Horizontal Cascading Group Submenus */}
-      {contextMenu && (
-        <div ref={contextMenuRef} onClick={(e) => e.stopPropagation()}>
-          {/* Main Context Menu */}
-          <div
-            className="fixed z-50 rounded-xl border py-1.5 shadow-2xl text-sm"
-            style={{
-              width: `${MAIN_MENU_W}px`,
-              left: `${contextMenu.x}px`,
-              top: `${contextMenu.y}px`,
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)'
-            }}
-          >
-            <button
-              type="button"
-              onMouseEnter={() =>
-                contextMenu.groupMenuOpen &&
-                setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-              }
-              onClick={() => {
-                setPreviewAssetId(contextMenu.asset.id)
-                setContextMenu(null)
+      {contextMenu &&
+        createPortal(
+          <div ref={contextMenuRef} onClick={(e) => e.stopPropagation()}>
+            {/* Main Context Menu */}
+            <div
+              ref={mainMenuRef}
+              onMouseEnter={cancelCloseGroupMenu}
+              className="fixed z-[95] rounded-xl border py-1.5 shadow-2xl text-sm"
+              style={{
+                width: `${MAIN_MENU_W}px`,
+                left: `${contextMenu.x}px`,
+                top: `${contextMenu.y}px`,
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-strong)'
               }}
-              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
             >
-              <Eye className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-              <span>内嵌预览</span>
-            </button>
-
-            <button
-              type="button"
-              onMouseEnter={() =>
-                contextMenu.groupMenuOpen &&
-                setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-              }
-              onClick={() => {
-                window.api.system.openExternal(contextMenu.asset.filePath)
-                setContextMenu(null)
-              }}
-              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-            >
-              <ExternalLink className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-              <span>用系统默认软件打开</span>
-            </button>
-
-            <button
-              type="button"
-              onMouseEnter={() =>
-                contextMenu.groupMenuOpen &&
-                setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-              }
-              onClick={() => {
-                window.api.system.revealInExplorer(contextMenu.asset.filePath)
-                setContextMenu(null)
-              }}
-              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-            >
-              <FolderOpen className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-              <span>在资源管理器中显示</span>
-            </button>
-
-            <button
-              type="button"
-              onMouseEnter={() =>
-                contextMenu.groupMenuOpen &&
-                setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-              }
-              onClick={async () => {
-                const targetIds = getContextTargetIds(contextMenu.asset)
-                const paths = contextTargetAssets.map((a) => a.filePath)
-                setContextMenu(null)
-                const res = await window.api.system.copyFilesToClipboard(paths, 'file')
-                showToast(
-                  res.ok ? `已复制 ${targetIds.length} 个文件到剪贴板（可粘贴到微信/资源管理器/软件）` : res.error || '复制文件失败',
-                  res.ok ? 'success' : 'error'
-                )
-              }}
-              className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-            >
-              <span className="flex items-center gap-2.5">
-                <Copy className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                <span>复制文件 ({getContextTargetIds(contextMenu.asset).length})</span>
-              </span>
-              <span className="text-[0.68rem] font-mono" style={{ color: 'var(--text-muted)' }}>
-                Ctrl+C
-              </span>
-            </button>
-
-            {contextMenu.asset.mediaType === 'image' && contextTargetAssets.length === 1 && (
               <button
                 type="button"
-                onMouseEnter={() =>
-                  contextMenu.groupMenuOpen &&
-                  setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-                }
-                onClick={async () => {
-                  const p = contextMenu.asset.filePath
+                onMouseEnter={scheduleCloseGroupMenu}
+                onClick={() => {
+                  setPreviewAssetId(contextMenu.asset.id)
                   setContextMenu(null)
-                  const res = await window.api.system.copyFilesToClipboard([p], 'image')
+                }}
+                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+              >
+                <Eye className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                <span>内嵌预览</span>
+              </button>
+
+              <button
+                type="button"
+                onMouseEnter={scheduleCloseGroupMenu}
+                onClick={() => {
+                  window.api.system.openExternal(contextMenu.asset.filePath)
+                  setContextMenu(null)
+                }}
+                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+              >
+                <ExternalLink className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                <span>用系统默认软件打开</span>
+              </button>
+
+              <button
+                type="button"
+                onMouseEnter={scheduleCloseGroupMenu}
+                onClick={() => {
+                  window.api.system.revealInExplorer(contextMenu.asset.filePath)
+                  setContextMenu(null)
+                }}
+                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+              >
+                <FolderOpen className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                <span>在资源管理器中显示</span>
+              </button>
+
+              <button
+                type="button"
+                onMouseEnter={scheduleCloseGroupMenu}
+                onClick={async () => {
+                  const targetIds = getContextTargetIds(contextMenu.asset)
+                  const paths = contextTargetAssets.map((a) => a.filePath)
+                  setContextMenu(null)
+                  const res = await window.api.system.copyFilesToClipboard(paths, 'file')
                   showToast(
-                    res.ok ? '已复制图片画面到剪贴板（可直接粘贴到 PS/PPT/微信）' : res.error || '复制图片失败',
+                    res.ok ? `已复制 ${targetIds.length} 个文件到剪贴板（可粘贴到微信/资源管理器/软件）` : res.error || '复制文件失败',
                     res.ok ? 'success' : 'error'
                   )
                 }}
-                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer text-left"
               >
-                <ImageIcon className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                <span>复制图片画面</span>
+                <span className="flex items-center gap-2.5">
+                  <Copy className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                  <span>复制文件 ({getContextTargetIds(contextMenu.asset).length})</span>
+                </span>
+                <span className="text-[0.68rem] font-mono" style={{ color: 'var(--text-muted)' }}>
+                  Ctrl+C
+                </span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onMouseEnter={() =>
-                contextMenu.groupMenuOpen &&
-                setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-              }
-              onClick={async () => {
-                await window.api.system.copyPath(contextMenu.asset.filePath)
-                showToast('已复制文件完整路径', 'success')
-                setContextMenu(null)
-              }}
-              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-            >
-              <Copy className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-              <span>复制物理路径</span>
-            </button>
-
-            {contextTargetAssets.length >= 2 &&
-              contextTargetAssets.length <= 4 &&
-              contextTargetAssets.every((a) => a.mediaType === 'image') && (
+              {contextMenu.asset.mediaType === 'image' && contextTargetAssets.length === 1 && (
                 <button
                   type="button"
-                  onMouseEnter={() =>
-                    contextMenu.groupMenuOpen &&
-                    setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-                  }
-                  onClick={() => {
-                    const ids = contextTargetAssets.map((a) => a.id)
+                  onMouseEnter={scheduleCloseGroupMenu}
+                  onClick={async () => {
+                    const p = contextMenu.asset.filePath
                     setContextMenu(null)
-                    openCompare(ids)
+                    const res = await window.api.system.copyFilesToClipboard([p], 'image')
+                    showToast(
+                      res.ok ? '已复制图片画面到剪贴板（可直接粘贴到 PS/PPT/微信）' : res.error || '复制图片失败',
+                      res.ok ? 'success' : 'error'
+                    )
                   }}
-                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left font-medium"
-                  style={{ color: 'var(--accent)' }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
                 >
-                  <Columns2 className="w-4 h-4" />
-                  <span>并排 / 卷帘对比 ({contextTargetAssets.length} 张)</span>
+                  <ImageIcon className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                  <span>复制图片画面</span>
                 </button>
               )}
 
-            <button
-              type="button"
-              onMouseEnter={() =>
-                contextMenu.groupMenuOpen &&
-                setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-              }
-              onClick={async () => {
-                const targetIds = getContextTargetIds(contextMenu.asset)
-                setContextMenu(null)
-                await toggleFavorite(targetIds)
-              }}
-              className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-            >
-              <span className="flex items-center gap-2.5">
-                <Heart
-                  className={`w-4 h-4 ${
-                    contextTargetAssets.length > 0 && contextTargetAssets.every((a) => a.isFavorite)
-                      ? 'fill-rose-500 text-rose-500'
-                      : ''
-                  }`}
-                  style={{
-                    color:
+              <button
+                type="button"
+                onMouseEnter={scheduleCloseGroupMenu}
+                onClick={async () => {
+                  await window.api.system.copyPath(contextMenu.asset.filePath)
+                  showToast('已复制文件完整路径', 'success')
+                  setContextMenu(null)
+                }}
+                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+              >
+                <Copy className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                <span>复制物理路径</span>
+              </button>
+
+              {contextTargetAssets.length >= 2 &&
+                contextTargetAssets.length <= 4 &&
+                (contextTargetAssets.every((a) => a.mediaType === 'image') ||
+                  contextTargetAssets.every((a) => a.mediaType === 'video')) && (
+                  <button
+                    type="button"
+                    onMouseEnter={scheduleCloseGroupMenu}
+                    onClick={() => {
+                      const ids = contextTargetAssets.map((a) => a.id)
+                      setContextMenu(null)
+                      openCompare(ids)
+                    }}
+                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left font-medium"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <Columns2 className="w-4 h-4" />
+                    <span>
+                      {contextTargetAssets[0].mediaType === 'video'
+                        ? `视频并排 / 卷帘对比 (${contextTargetAssets.length} 路)`
+                        : `图片并排 / 卷帘对比 (${contextTargetAssets.length} 张)`}
+                    </span>
+                  </button>
+                )}
+
+              {contextTargetAssets.length >= 1 &&
+                contextTargetAssets.every((a) => a.mediaType === 'image') && (
+                  <button
+                    type="button"
+                    onMouseEnter={scheduleCloseGroupMenu}
+                    onClick={() => {
+                      const ids = contextTargetAssets.map((a) => a.id)
+                      setContextMenu(null)
+                      openImageConvert(ids)
+                    }}
+                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  >
+                    <RefreshCw className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                    <span>
+                      {contextTargetAssets.length === 1
+                        ? '转换图片格式...'
+                        : `转换图片格式 (${contextTargetAssets.length} 张)...`}
+                    </span>
+                  </button>
+                )}
+
+              <button
+                type="button"
+                onMouseEnter={scheduleCloseGroupMenu}
+                onClick={async () => {
+                  const targetIds = getContextTargetIds(contextMenu.asset)
+                  setContextMenu(null)
+                  await toggleFavorite(targetIds)
+                }}
+                className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Heart
+                    className={`w-4 h-4 ${
                       contextTargetAssets.length > 0 && contextTargetAssets.every((a) => a.isFavorite)
-                        ? '#f43f5e'
-                        : 'var(--text-muted)'
-                  }}
-                />
-                <span>
-                  {contextTargetAssets.length > 0 && contextTargetAssets.every((a) => a.isFavorite)
-                    ? '取消收藏'
-                    : '添加到我的收藏'}
+                        ? 'fill-rose-500 text-rose-500'
+                        : ''
+                    }`}
+                    style={{
+                      color:
+                        contextTargetAssets.length > 0 && contextTargetAssets.every((a) => a.isFavorite)
+                          ? '#f43f5e'
+                          : 'var(--text-muted)'
+                    }}
+                  />
+                  <span>
+                    {contextTargetAssets.length > 0 && contextTargetAssets.every((a) => a.isFavorite)
+                      ? '取消收藏'
+                      : '添加到我的收藏'}
+                  </span>
                 </span>
-              </span>
-              <span className="text-[0.68rem] font-mono" style={{ color: 'var(--text-muted)' }}>
-                F
-              </span>
-            </button>
+                <span className="text-[0.68rem] font-mono" style={{ color: 'var(--text-muted)' }}>
+                  F
+                </span>
+              </button>
 
-            <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+              <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
 
-            {/* Cascading Group Trigger */}
-            <button
-              type="button"
-              onMouseEnter={(e) => {
-                const topY = e.currentTarget.getBoundingClientRect().top
-                setContextMenu((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        groupMenuOpen: true,
-                        columnAnchorYs: [topY, ...prev.columnAnchorYs.slice(1)]
-                      }
-                    : null
-                )
-              }}
-              onClick={(e) => {
-                const topY = e.currentTarget.getBoundingClientRect().top
-                setContextMenu((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        groupMenuOpen: !prev.groupMenuOpen,
-                        hoveredGroupPath: [],
-                        columnAnchorYs: [topY]
-                      }
-                    : null
-                )
-              }}
-              className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer text-left transition-colors"
-              style={{
-                backgroundColor: contextMenu.groupMenuOpen ? 'var(--bg-active)' : undefined,
-                color: contextMenu.groupMenuOpen ? 'var(--text-primary)' : undefined
-              }}
-            >
-              <span className="flex items-center gap-2.5">
-                <Tag
+              {/* Cascading Group Trigger */}
+              <button
+                type="button"
+                onMouseEnter={(e) => {
+                  cancelCloseGroupMenu()
+                  const topY = e.currentTarget.getBoundingClientRect().top
+                  setContextMenu((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          groupMenuOpen: true,
+                          columnAnchorYs: [topY, ...prev.columnAnchorYs.slice(1)]
+                        }
+                      : null
+                  )
+                }}
+                onClick={(e) => {
+                  cancelCloseGroupMenu()
+                  const topY = e.currentTarget.getBoundingClientRect().top
+                  setContextMenu((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          groupMenuOpen: !prev.groupMenuOpen,
+                          hoveredGroupPath: [],
+                          columnAnchorYs: [topY]
+                        }
+                      : null
+                  )
+                }}
+                className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer text-left transition-colors"
+                style={{
+                  backgroundColor: contextMenu.groupMenuOpen ? 'var(--bg-active)' : undefined,
+                  color: contextMenu.groupMenuOpen ? 'var(--text-primary)' : undefined
+                }}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Tag
+                    className="w-4 h-4"
+                    style={{ color: contextMenu.groupMenuOpen ? 'var(--accent)' : 'var(--text-muted)' }}
+                  />
+                  <span>添加到分组 ({getContextTargetIds(contextMenu.asset).length})</span>
+                </span>
+                <ChevronRight
                   className="w-4 h-4"
                   style={{ color: contextMenu.groupMenuOpen ? 'var(--accent)' : 'var(--text-muted)' }}
                 />
-                <span>添加到分组 ({getContextTargetIds(contextMenu.asset).length})</span>
-              </span>
-              <ChevronRight
-                className="w-4 h-4"
-                style={{ color: contextMenu.groupMenuOpen ? 'var(--accent)' : 'var(--text-muted)' }}
-              />
-            </button>
+              </button>
 
-            {groupId != null && (
+              {groupId != null && (
+                <button
+                  type="button"
+                  onMouseEnter={scheduleCloseGroupMenu}
+                  onClick={async () => {
+                    const targetIds = getContextTargetIds(contextMenu.asset)
+                    await window.api.groups.unassignAssets(targetIds, [groupId])
+                    showToast(`已从当前分组移出 ${targetIds.length} 项`)
+                    setContextMenu(null)
+                    await refreshAll()
+                  }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                >
+                  <Tag className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                  <span>从当前分组移出</span>
+                </button>
+              )}
+
+              {notedContextAssets.length > 0 && (
+                <button
+                  type="button"
+                  onMouseEnter={scheduleCloseGroupMenu}
+                  onClick={async () => {
+                    const targetNoteIds = notedContextAssets.map((a) => a.id)
+                    setContextMenu(null)
+                    const ok = await confirm({
+                      title:
+                        targetNoteIds.length === 1
+                          ? '删除备注'
+                          : `批量删除备注（${targetNoteIds.length} 项）`,
+                      message:
+                        targetNoteIds.length === 1
+                          ? `确定清空「${notedContextAssets[0].fileName}」的备注内容吗？`
+                          : `确定清空所选 ${targetNoteIds.length} 个素材的备注内容吗？`,
+                      detail: '清空后备注无法自动恢复，不会影响原始媒体文件。',
+                      confirmText: '确认删除',
+                      variant: 'warning'
+                    })
+                    if (!ok) return
+                    const cleared = await window.api.assets.clearNotes(targetNoteIds)
+                    showToast(`已清空 ${cleared} 个素材的备注`)
+                    await refreshAll()
+                  }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-amber-500/15 cursor-pointer text-left"
+                  style={{ color: 'var(--warning)' }}
+                >
+                  <Eraser className="w-4 h-4 shrink-0" />
+                  <span>
+                    {notedContextAssets.length === 1 ? '删除备注' : `删除 ${notedContextAssets.length} 个备注`}
+                  </span>
+                </button>
+              )}
+
+              <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+
+              {contextMenu.asset.status === 'hidden' ? (
+                <button
+                  type="button"
+                  onMouseEnter={scheduleCloseGroupMenu}
+                  onClick={async () => {
+                    const targetIds = getContextTargetIds(contextMenu.asset)
+                    await window.api.assets.setStatus(targetIds, 'active')
+                    showToast(`已取消隐藏，恢复显示 ${targetIds.length} 项`, 'success')
+                    setContextMenu(null)
+                    await refreshAll()
+                  }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>取消隐藏（恢复显示）</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onMouseEnter={scheduleCloseGroupMenu}
+                  onClick={async () => {
+                    const targetIds = getContextTargetIds(contextMenu.asset)
+                    await window.api.assets.setStatus(targetIds, 'hidden')
+                    showToast(`已从库中隐藏 ${targetIds.length} 项（可在左侧「已隐藏」恢复）`)
+                    setContextMenu(null)
+                    await refreshAll()
+                  }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                >
+                  <EyeOff className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                  <span>从库中隐藏（保留原文件）</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onMouseEnter={() =>
-                  contextMenu.groupMenuOpen &&
-                  setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-                }
+                onMouseEnter={scheduleCloseGroupMenu}
                 onClick={async () => {
                   const targetIds = getContextTargetIds(contextMenu.asset)
-                  await window.api.groups.unassignAssets(targetIds, [groupId])
-                  showToast(`已从当前分组移出 ${targetIds.length} 项`)
                   setContextMenu(null)
+                  const ok = await confirm({
+                    title: `移至系统回收站（${targetIds.length} 项）`,
+                    message: `确定将选中的 ${targetIds.length} 个本地原文件移至 Windows 回收站吗？`,
+                    detail: '此操作会移动硬盘上的实际文件至系统回收站，可从回收站恢复。',
+                    confirmText: '移至回收站',
+                    variant: 'danger'
+                  })
+                  if (!ok) return
+                  const res = await window.api.assets.moveToTrash(targetIds)
+                  showToast(`已移至回收站 ${res.trashed} 项`, res.failed.length > 0 ? 'error' : 'info')
                   await refreshAll()
                 }}
-                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-red-500/15 cursor-pointer text-left"
+                style={{ color: 'var(--danger)' }}
               >
-                <Tag className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                <span>从当前分组移出</span>
+                <Trash2 className="w-4 h-4" />
+                <span>移至系统回收站...</span>
               </button>
-            )}
+            </div>
 
-            <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-
-            {contextMenu.asset.status === 'hidden' ? (
-              <button
-                type="button"
-                onMouseEnter={() =>
-                  contextMenu.groupMenuOpen &&
-                  setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-                }
-                onClick={async () => {
-                  const targetIds = getContextTargetIds(contextMenu.asset)
-                  await window.api.assets.setStatus(targetIds, 'active')
-                  showToast(`已取消隐藏，恢复显示 ${targetIds.length} 项`, 'success')
-                  setContextMenu(null)
-                  await refreshAll()
-                }}
-                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-                style={{ color: 'var(--accent)' }}
-              >
-                <Eye className="w-4 h-4" />
-                <span>取消隐藏（恢复显示）</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onMouseEnter={() =>
-                  contextMenu.groupMenuOpen &&
-                  setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-                }
-                onClick={async () => {
-                  const targetIds = getContextTargetIds(contextMenu.asset)
-                  await window.api.assets.setStatus(targetIds, 'hidden')
-                  showToast(`已从库中隐藏 ${targetIds.length} 项（可在左侧「已隐藏」恢复）`)
-                  setContextMenu(null)
-                  await refreshAll()
-                }}
-                className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-              >
-                <EyeOff className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                <span>从库中隐藏（保留原文件）</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onMouseEnter={() =>
-                contextMenu.groupMenuOpen &&
-                setContextMenu((prev) => (prev ? { ...prev, groupMenuOpen: false, hoveredGroupPath: [] } : null))
-              }
-              onClick={async () => {
+            {/* Horizontal Cascading Group Submenu Columns (Chained Tight Positioning + Optional Col-0 Search) */}
+            {cascadingGroupColumns.length > 0 &&
+              (() => {
                 const targetIds = getContextTargetIds(contextMenu.asset)
-                setContextMenu(null)
-                const ok = await confirm({
-                  title: `移至系统回收站（${targetIds.length} 项）`,
-                  message: `确定将选中的 ${targetIds.length} 个本地原文件移至 Windows 回收站吗？`,
-                  detail: '此操作会移动硬盘上的实际文件至系统回收站，可从回收站恢复。',
-                  confirmText: '移至回收站',
-                  variant: 'danger'
-                })
-                if (!ok) return
-                const res = await window.api.assets.moveToTrash(targetIds)
-                showToast(`已移至回收站 ${res.trashed} 项`, res.failed.length > 0 ? 'error' : 'info')
-                await refreshAll()
-              }}
-              className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-red-500/15 cursor-pointer text-left"
-              style={{ color: 'var(--danger)' }}
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>移至系统回收站...</span>
-            </button>
-          </div>
+                const isSearching = groupMenuSearch.trim().length > 0
+                const visibleColumns = isSearching ? cascadingGroupColumns.slice(0, 1) : cascadingGroupColumns
 
-          {/* Horizontal Cascading Group Submenu Columns (Supports Arbitrary N-Level Depth + Smooth Independent Scrolling) */}
-          {cascadingGroupColumns.length > 0 &&
-            (() => {
-              const targetIds = getContextTargetIds(contextMenu.asset)
-              const openRightByDefault =
-                contextMenu.x + MAIN_MENU_W + SUBMENU_W <= window.innerWidth - VIEWPORT_PAD
+                const OVERLAP = 4
+                const vw = window.innerWidth
+                const colLefts: number[] = []
+                let prevLeft = contextMenu.x
+                let prevRight = contextMenu.x + MAIN_MENU_W
+                let dir: 1 | -1 = prevRight + SUBMENU_W <= vw - VIEWPORT_PAD ? 1 : -1
 
-              return cascadingGroupColumns.map((col, colIdx) => {
-                const estHeight = Math.min(
-                  SUBMENU_MAX_H,
-                  Math.max(104, col.nodes.length * 34 + (col.parent ? 78 : 54))
-                )
-                const top = Math.max(
-                  VIEWPORT_PAD,
-                  Math.min(col.anchorY - 6, window.innerHeight - estHeight - VIEWPORT_PAD)
-                )
-
-                let left: number
-                if (openRightByDefault) {
-                  const candidate = contextMenu.x + MAIN_MENU_W - 2 + colIdx * (SUBMENU_W - 2)
-                  if (candidate + SUBMENU_W <= window.innerWidth - VIEWPORT_PAD) {
-                    left = candidate
+                for (let i = 0; i < visibleColumns.length; i++) {
+                  let nextLeft: number
+                  if (dir === 1) {
+                    const rightCand = prevRight - OVERLAP
+                    if (rightCand + SUBMENU_W <= vw - VIEWPORT_PAD) {
+                      nextLeft = rightCand
+                    } else {
+                      dir = -1
+                      const flipLeft = prevLeft - SUBMENU_W + OVERLAP
+                      if (flipLeft >= VIEWPORT_PAD) {
+                        nextLeft = flipLeft
+                      } else {
+                        nextLeft = Math.max(VIEWPORT_PAD, Math.min(prevLeft - 28, vw - SUBMENU_W - VIEWPORT_PAD))
+                      }
+                    }
                   } else {
-                    left = Math.max(
-                      VIEWPORT_PAD,
-                      contextMenu.x - SUBMENU_W + 2 - Math.max(0, colIdx - 1) * (SUBMENU_W - 2)
-                    )
+                    const leftCand = prevLeft - SUBMENU_W + OVERLAP
+                    if (leftCand >= VIEWPORT_PAD) {
+                      nextLeft = leftCand
+                    } else {
+                      const flipRight = prevRight - OVERLAP
+                      if (flipRight + SUBMENU_W <= vw - VIEWPORT_PAD) {
+                        dir = 1
+                        nextLeft = flipRight
+                      } else {
+                        nextLeft = Math.min(vw - SUBMENU_W - VIEWPORT_PAD, Math.max(VIEWPORT_PAD, prevLeft + 28))
+                      }
+                    }
                   }
-                } else {
-                  const candidate = contextMenu.x - SUBMENU_W + 2 - colIdx * (SUBMENU_W - 2)
-                  left = Math.max(
-                    VIEWPORT_PAD,
-                    Math.min(candidate, window.innerWidth - SUBMENU_W - VIEWPORT_PAD)
-                  )
+                  colLefts.push(nextLeft)
+                  prevLeft = nextLeft
+                  prevRight = nextLeft + SUBMENU_W
                 }
 
-                const hoveredInThisCol = contextMenu.hoveredGroupPath[col.level]
+                return visibleColumns.map((col, colIdx) => {
+                  const estHeight = Math.min(
+                    SUBMENU_MAX_H,
+                    Math.max(124, col.nodes.length * 34 + (col.parent ? 78 : 88))
+                  )
+                  const top = Math.max(
+                    VIEWPORT_PAD,
+                    Math.min(col.anchorY - 6, window.innerHeight - estHeight - VIEWPORT_PAD)
+                  )
+                  const left = colLefts[colIdx]
+                  const hoveredInThisCol = contextMenu.hoveredGroupPath[col.level]
 
-                return (
-                  <div
-                    key={col.parent ? `col-${col.parent.id}` : 'col-root'}
-                    className="fixed rounded-xl border shadow-2xl flex flex-col overflow-hidden"
-                    style={{
-                      zIndex: 51 + colIdx,
-                      width: `${SUBMENU_W}px`,
-                      maxHeight: `${SUBMENU_MAX_H}px`,
-                      left: `${left}px`,
-                      top: `${top}px`,
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-strong)'
-                    }}
-                  >
-                    {/* Column Header for Sub-levels */}
-                    {col.parent && (
-                      <div
-                        className="px-3 py-1.5 border-b flex items-center gap-1.5 text-xs font-semibold shrink-0"
-                        style={{
-                          borderColor: 'var(--border-subtle)',
-                          backgroundColor: 'var(--bg-elevated)',
-                          color: 'var(--text-secondary)'
-                        }}
-                      >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: col.parent.color }}
-                        />
-                        <span className="truncate flex-1">{col.parent.name}</span>
-                        <span className="text-[0.68rem] font-normal tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                          {col.nodes.length}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Independently Scrollable Group Items */}
-                    <div className="flex-1 min-h-0 overflow-y-auto p-1 space-y-0.5">
-                      {col.nodes.length === 0 ? (
-                        <div className="px-3 py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                          暂无自定义分组
-                        </div>
-                      ) : (
-                        col.nodes.map((node) => {
-                          const hasChildren = node.children.length > 0
-                          const isHovered = hoveredInThisCol === node.id
-                          const isAlreadyAssigned =
-                            contextTargetAssets.length > 0 &&
-                            contextTargetAssets.every((a) => a.groupIds.includes(node.id))
-
-                          return (
-                            <button
-                              key={node.id}
-                              type="button"
-                              onMouseEnter={(e) => {
-                                const rowTop = e.currentTarget.getBoundingClientRect().top
-                                setContextMenu((prev) => {
-                                  if (!prev) return null
-                                  const nextPath = [...prev.hoveredGroupPath.slice(0, col.level), node.id]
-                                  const nextYs = [...prev.columnAnchorYs.slice(0, col.level + 1), rowTop]
-                                  return { ...prev, hoveredGroupPath: nextPath, columnAnchorYs: nextYs }
-                                })
-                              }}
-                              onClick={() => handleAssignToGroup(targetIds, node)}
-                              className="w-full h-8 px-2 rounded-lg flex items-center gap-2 text-xs text-left cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
-                              style={{
-                                backgroundColor: isHovered ? 'var(--bg-active)' : undefined,
-                                color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)'
-                              }}
-                              title={
-                                hasChildren
-                                  ? `点击直接加入「${node.name}」，悬停展开子分组`
-                                  : `点击加入「${node.name}」`
-                              }
-                            >
-                              {hasChildren ? (
-                                <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: node.color }} />
-                              ) : (
-                                <span
-                                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                                  style={{ backgroundColor: node.color }}
-                                />
-                              )}
-                              <span className={`flex-1 truncate ${hasChildren ? 'font-medium' : ''}`}>
-                                {node.name}
-                              </span>
-                              {isAlreadyAssigned && (
-                                <Check
-                                  className="w-3.5 h-3.5 shrink-0"
-                                  style={{ color: 'var(--accent)' }}
-                                />
-                              )}
-                              {hasChildren && (
-                                <ChevronRight
-                                  className="w-3.5 h-3.5 shrink-0"
-                                  style={{ color: isHovered ? 'var(--accent)' : 'var(--text-muted)' }}
-                                />
-                              )}
-                            </button>
-                          )
-                        })
-                      )}
-                    </div>
-
-                    {/* Sticky Quick-Create Group Action at Bottom of Every Column */}
+                  return (
                     <div
-                      className="p-1 border-t shrink-0"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+                      key={col.parent ? `col-${col.parent.id}` : 'col-root'}
+                      onMouseEnter={cancelCloseGroupMenu}
+                      className="fixed rounded-xl border shadow-2xl flex flex-col overflow-hidden"
+                      style={{
+                        zIndex: 96 + colIdx,
+                        width: `${SUBMENU_W}px`,
+                        maxHeight: `${SUBMENU_MAX_H}px`,
+                        left: `${left}px`,
+                        top: `${top}px`,
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-strong)'
+                      }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setContextMenu(null)
-                          setQuickCreateGroup({
-                            parentId: col.parent ? col.parent.id : null,
-                            parentPathLabel: col.parentPathLabel,
-                            targetAssetIds: targetIds,
-                            name: '',
-                            color: col.parent
-                              ? col.parent.color
-                              : GROUP_COLORS[groups.length % GROUP_COLORS.length]
+                      {/* Quick Group Search on Root Column */}
+                      {col.level === 0 && groups.length > 0 && (
+                        <div
+                          className="p-1.5 border-b shrink-0"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+                        >
+                          <div className="relative flex items-center">
+                            <Search
+                              className="w-3.5 h-3.5 absolute left-2 pointer-events-none"
+                              style={{ color: 'var(--text-muted)' }}
+                            />
+                            <input
+                              type="text"
+                              value={groupMenuSearch}
+                              onChange={(e) => setGroupMenuSearch(e.target.value)}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              placeholder="搜索多级分组..."
+                              className="w-full h-7 pl-7 pr-6 rounded-md border text-xs outline-none select-text focus:border-[var(--accent)]"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)'
+                              }}
+                            />
+                            {groupMenuSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setGroupMenuSearch('')}
+                                className="absolute right-1.5 p-0.5 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Column Header for Sub-levels */}
+                      {col.parent && (
+                        <div
+                          className="px-3 py-1.5 border-b flex items-center gap-1.5 text-xs font-semibold shrink-0"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            backgroundColor: 'var(--bg-elevated)',
+                            color: 'var(--text-secondary)'
+                          }}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: col.parent.color }}
+                          />
+                          <span className="truncate flex-1">{col.parent.name}</span>
+                          <span className="text-[0.68rem] font-normal tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                            {col.nodes.length}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Independently Scrollable Group Items */}
+                      <div className="flex-1 min-h-0 overflow-y-auto p-1 space-y-0.5">
+                        {col.level === 0 && isSearching ? (
+                          filteredGroupMatches.length === 0 ? (
+                            <div className="px-3 py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                              未找到匹配分组
+                            </div>
+                          ) : (
+                            filteredGroupMatches.map((entry) => {
+                              const isAlreadyAssigned =
+                                contextTargetAssets.length > 0 &&
+                                contextTargetAssets.every((a) => a.groupIds.includes(entry.id))
+                              return (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  onClick={async () => {
+                                    await window.api.groups.assignAssets(targetIds, [entry.id])
+                                    showToast(`已将 ${targetIds.length} 项加入「${entry.name}」`, 'success')
+                                    setContextMenu(null)
+                                    await refreshAll()
+                                  }}
+                                  className="w-full min-h-[32px] py-1 px-2 rounded-lg flex items-center gap-2 text-xs text-left cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                  title={entry.fullPath}
+                                >
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: entry.color }}
+                                  />
+                                  <span className="flex-1 truncate">{entry.fullPath}</span>
+                                  {isAlreadyAssigned && (
+                                    <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                                  )}
+                                </button>
+                              )
+                            })
+                          )
+                        ) : col.nodes.length === 0 ? (
+                          <div className="px-3 py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                            暂无自定义分组
+                          </div>
+                        ) : (
+                          col.nodes.map((node) => {
+                            const hasChildren = node.children.length > 0
+                            const isHovered = hoveredInThisCol === node.id
+                            const isAlreadyAssigned =
+                              contextTargetAssets.length > 0 &&
+                              contextTargetAssets.every((a) => a.groupIds.includes(node.id))
+
+                            return (
+                              <button
+                                key={node.id}
+                                type="button"
+                                onMouseEnter={(e) => {
+                                  cancelCloseGroupMenu()
+                                  const rowTop = e.currentTarget.getBoundingClientRect().top
+                                  setContextMenu((prev) => {
+                                    if (!prev) return null
+                                    const nextPath = [...prev.hoveredGroupPath.slice(0, col.level), node.id]
+                                    const nextYs = [...prev.columnAnchorYs.slice(0, col.level + 1), rowTop]
+                                    return { ...prev, hoveredGroupPath: nextPath, columnAnchorYs: nextYs }
+                                  })
+                                }}
+                                onClick={() => handleAssignToGroup(targetIds, node)}
+                                className="w-full h-8 px-2 rounded-lg flex items-center gap-2 text-xs text-left cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                                style={{
+                                  backgroundColor: isHovered ? 'var(--bg-active)' : undefined,
+                                  color: isHovered ? 'var(--text-primary)' : 'var(--text-secondary)'
+                                }}
+                                title={
+                                  hasChildren
+                                    ? `点击直接加入「${node.name}」，悬停展开子分组`
+                                    : `点击加入「${node.name}」`
+                                }
+                              >
+                                {hasChildren ? (
+                                  <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: node.color }} />
+                                ) : (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: node.color }}
+                                  />
+                                )}
+                                <span className={`flex-1 truncate ${hasChildren ? 'font-medium' : ''}`}>
+                                  {node.name}
+                                </span>
+                                {isAlreadyAssigned && (
+                                  <Check
+                                    className="w-3.5 h-3.5 shrink-0"
+                                    style={{ color: 'var(--accent)' }}
+                                  />
+                                )}
+                                {hasChildren && (
+                                  <ChevronRight
+                                    className="w-3.5 h-3.5 shrink-0"
+                                    style={{ color: isHovered ? 'var(--accent)' : 'var(--text-muted)' }}
+                                  />
+                                )}
+                              </button>
+                            )
                           })
-                        }}
-                        className="w-full h-8 px-2 rounded-lg flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-                        style={{ color: 'var(--accent)' }}
-                        title={
-                          col.parent
-                            ? `在「${col.parent.name}」下新建子分组并立即加入所选素材`
-                            : '新建一级分组并立即加入所选素材'
-                        }
+                        )}
+                      </div>
+
+                      {/* Sticky Quick-Create Group Action at Bottom of Every Column */}
+                      <div
+                        className="p-1 border-t shrink-0"
+                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
                       >
-                        <Plus className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">
-                          {col.parent ? '新建子分组并加入' : '新建分组并加入'}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null)
+                            setQuickCreateGroup({
+                              parentId: col.parent ? col.parent.id : null,
+                              parentPathLabel: col.parentPathLabel,
+                              targetAssetIds: targetIds,
+                              name: '',
+                              color: col.parent
+                                ? col.parent.color
+                                : GROUP_COLORS[groups.length % GROUP_COLORS.length]
+                            })
+                          }}
+                          className="w-full h-8 px-2 rounded-lg flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                          style={{ color: 'var(--accent)' }}
+                          title={
+                            col.parent
+                              ? `在「${col.parent.name}」下新建子分组并立即加入所选素材`
+                              : '新建一级分组并立即加入所选素材'
+                          }
+                        >
+                          <Plus className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {col.parent ? '新建子分组并加入' : '新建分组并加入'}
+                          </span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                )
-              })
-            })()}
-        </div>
-      )}
+                  )
+                })
+              })()}
+          </div>,
+          document.body
+        )}
 
       {/* Quick Create Group & Assign Assets Modal */}
-      {quickCreateGroup && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
-          onClick={() => setQuickCreateGroup(null)}
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSubmitQuickCreateGroup}
-            className="w-96 max-w-full rounded-xl border p-5 shadow-2xl space-y-4"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-strong)'
-            }}
+      {quickCreateGroup &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+            onClick={() => setQuickCreateGroup(null)}
           >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {quickCreateGroup.parentId != null ? '新建子分组并加入素材' : '新建分组并加入素材'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setQuickCreateGroup(null)}
-                className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {quickCreateGroup.parentPathLabel && (
-              <div
-                className="px-3 py-2 rounded-lg border text-xs flex items-center gap-2"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-secondary)'
-                }}
-              >
-                <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: quickCreateGroup.color }} />
-                <span className="truncate">上级分组：{quickCreateGroup.parentPathLabel}</span>
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleSubmitQuickCreateGroup}
+              className="w-96 max-w-full rounded-xl border p-5 shadow-2xl space-y-4"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-strong)'
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {quickCreateGroup.parentId != null ? '新建子分组并加入素材' : '新建分组并加入素材'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setQuickCreateGroup(null)}
+                  className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            )}
 
-            <div>
-              <label className="block text-xs mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                分组名称
-              </label>
-              <input
-                ref={quickGroupInputRef}
-                type="text"
-                autoFocus
-                value={quickCreateGroup.name}
-                onChange={(e) => setQuickCreateGroup({ ...quickCreateGroup, name: e.target.value })}
-                placeholder="输入新分组名称，回车立即创建并加入..."
-                className="w-full h-9 px-3 rounded-lg border text-sm outline-none select-text focus:border-[var(--accent)]"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-            </div>
+              {quickCreateGroup.parentPathLabel && (
+                <div
+                  className="px-3 py-2 rounded-lg border text-xs flex items-center gap-2"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: quickCreateGroup.color }} />
+                  <span className="truncate">上级分组：{quickCreateGroup.parentPathLabel}</span>
+                </div>
+              )}
 
-            <div>
-              <label className="block text-xs mb-2" style={{ color: 'var(--text-secondary)' }}>
-                标识颜色
-              </label>
-              <div className="flex flex-wrap gap-2.5">
-                {GROUP_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setQuickCreateGroup({ ...quickCreateGroup, color: c })}
-                    className="w-7 h-7 rounded-full cursor-pointer transition-transform hover:scale-110"
-                    style={{
-                      backgroundColor: c,
-                      outline: quickCreateGroup.color === c ? '2px solid var(--text-primary)' : 'none',
-                      outlineOffset: '2px'
-                    }}
-                  />
-                ))}
+              <div>
+                <label className="block text-xs mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  分组名称
+                </label>
+                <input
+                  ref={quickGroupInputRef}
+                  type="text"
+                  autoFocus
+                  value={quickCreateGroup.name}
+                  onChange={(e) => setQuickCreateGroup({ ...quickCreateGroup, name: e.target.value })}
+                  placeholder="输入新分组名称，回车立即创建并加入..."
+                  className="w-full h-9 px-3 rounded-lg border text-sm outline-none select-text focus:border-[var(--accent)]"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
               </div>
-            </div>
 
-            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              创建后将自动把已选中的 <strong style={{ color: 'var(--accent)' }}>{quickCreateGroup.targetAssetIds.length}</strong> 个素材归入该分组。
-            </div>
+              <div>
+                <label className="block text-xs mb-2" style={{ color: 'var(--text-secondary)' }}>
+                  标识颜色
+                </label>
+                <div className="flex flex-wrap gap-2.5">
+                  {GROUP_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setQuickCreateGroup({ ...quickCreateGroup, color: c })}
+                      className="w-7 h-7 rounded-full cursor-pointer transition-transform hover:scale-110"
+                      style={{
+                        backgroundColor: c,
+                        outline: quickCreateGroup.color === c ? '2px solid var(--text-primary)' : 'none',
+                        outlineOffset: '2px'
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
 
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setQuickCreateGroup(null)}
-                className="h-9 px-4 rounded-md text-sm hover:bg-[var(--bg-hover)] cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={!quickCreateGroup.name.trim() || creatingGroup}
-                className="h-9 px-4 rounded-md text-sm font-medium text-white disabled:opacity-45 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent-solid)' }}
-              >
-                {creatingGroup ? '正在创建...' : '创建并加入'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                创建后将自动把已选中的 <strong style={{ color: 'var(--accent)' }}>{quickCreateGroup.targetAssetIds.length}</strong> 个素材归入该分组。
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setQuickCreateGroup(null)}
+                  className="h-9 px-4 rounded-md text-sm hover:bg-[var(--bg-hover)] cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={!quickCreateGroup.name.trim() || creatingGroup}
+                  className="h-9 px-4 rounded-md text-sm font-medium text-white disabled:opacity-45 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent-solid)' }}
+                >
+                  {creatingGroup ? '正在创建...' : '创建并加入'}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
     </main>
   )
 }

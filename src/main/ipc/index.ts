@@ -19,6 +19,7 @@ import {
 import {
   assignAssetsToGroups,
   batchAppendNote,
+  batchClearNotes,
   convertSourceRootToGroups,
   createGroup,
   createSourceRoot,
@@ -29,11 +30,13 @@ import {
   findOverlappingSourceRoot,
   getAllSettings,
   getAssetById,
+  getAssetFilePathsByRootId,
   getAssetsMissingThumbs,
   getAssetThumbRefsByRootId,
   getLibraryStats,
   getMissing3DModelThumbs,
   getMissingAssetIds,
+  getSourceRootById,
   listGroupTree,
   listSourceRoots,
   mergeAssetExtraMeta,
@@ -69,6 +72,7 @@ import {
   migrateClipboardDir
 } from '../indexer/clipboardImport'
 import { inspectEagleLibrary, migrateFromEagle } from '../indexer/eagleMigrator'
+import { convertImageAssets } from '../indexer/imageConverter'
 import {
   getQuickSearchShortcutStatus,
   hideQuickSearchWindow,
@@ -87,6 +91,7 @@ import type {
   AssetQueryFilter,
   AssetStatus,
   CacheStats,
+  ImageConvertOptions,
   MoveThumbCacheResult,
   TextContentResult
 } from '@shared/types'
@@ -268,17 +273,39 @@ export function registerIpcHandlers(): void {
     return root
   })
 
-  ipcMain.handle('sources:remove', async (_e, id: number) => {
+  ipcMain.handle('sources:remove', async (_e, id: number, opts?: { deleteClipboardFiles?: boolean }) => {
     watcherManager.stopWatcher(id)
+    const root = getSourceRootById(id)
+    const clipDir = path.resolve(getClipboardDir())
+    const isManagedClipboardRoot = Boolean(root && path.resolve(root.path).toLowerCase() === clipDir.toLowerCase())
+    const shouldTrashClipboardFiles = Boolean(opts?.deleteClipboardFiles === true && isManagedClipboardRoot)
+    const candidateFiles = shouldTrashClipboardFiles ? getAssetFilePathsByRootId(id) : []
+
     const shouldDeleteThumbs = getAllSettings().deleteThumbsOnRemoveSource
     const thumbRefs = shouldDeleteThumbs ? getAssetThumbRefsByRootId(id) : []
 
     deleteSourceRoot(id)
 
+    let trashedFiles = 0
+    if (shouldTrashClipboardFiles && candidateFiles.length > 0) {
+      const clipPrefix = clipDir.toLowerCase().endsWith(path.sep) ? clipDir.toLowerCase() : clipDir.toLowerCase() + path.sep
+      for (const fp of candidateFiles) {
+        try {
+          const resolved = path.resolve(fp)
+          if (resolved.toLowerCase().startsWith(clipPrefix) && fs.existsSync(resolved)) {
+            await shell.trashItem(resolved)
+            trashedFiles++
+          }
+        } catch {
+          // continue trashing remaining managed files
+        }
+      }
+    }
+
     const removedThumbs = shouldDeleteThumbs && thumbRefs.length > 0 ? await cleanupThumbsForRefs(thumbRefs) : 0
 
     broadcast('event:assets-changed')
-    return { removedThumbs }
+    return { removedThumbs, trashedFiles }
   })
 
   ipcMain.handle(
@@ -314,6 +341,14 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('assets:batchAppendNote', (_e, ids: number[], text: string) => {
     batchAppendNote(ids, text)
     broadcast('event:assets-changed')
+  })
+
+  ipcMain.handle('assets:clearNotes', (_e, ids: number[]) => {
+    const cleared = batchClearNotes(ids)
+    if (cleared > 0) {
+      broadcast('event:assets-changed')
+    }
+    return cleared
   })
 
   ipcMain.handle('assets:setStatus', (_e, ids: number[], status: AssetStatus) => {
@@ -460,6 +495,28 @@ export function registerIpcHandlers(): void {
   )
 
   ipcMain.handle('assets:getMissingModelThumbs', () => getMissing3DModelThumbs())
+
+  ipcMain.handle('assets:pickConvertOutputDir', async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择转换后图片的保存目录',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return path.resolve(result.filePaths[0])
+  })
+
+  ipcMain.handle('assets:convertImages', async (_e, opts: ImageConvertOptions) => {
+    const { trashedAssetIds, ...publicResult } = await convertImageAssets(opts)
+    if (trashedAssetIds.length > 0) {
+      await cleanupThumbsForAssetIds(trashedAssetIds)
+      deleteAssetsByIds(trashedAssetIds)
+    }
+    if (publicResult.converted > 0 || trashedAssetIds.length > 0) {
+      broadcast('event:assets-changed')
+    }
+    return publicResult
+  })
 
   ipcMain.handle('assets:setFavorite', (_e, ids: number[], isFavorite: boolean) => {
     setAssetsFavorite(ids, isFavorite)
@@ -917,7 +974,14 @@ export function registerIpcHandlers(): void {
         }
 
         try {
-          const pngBuf = await sharp(singlePath, { failOn: 'none', pages: 1 }).rotate().png().toBuffer()
+          const isSvg = ext.toLowerCase() === '.svg'
+          const pngBuf = await sharp(
+            singlePath,
+            isSvg ? { failOn: 'none', pages: 1, density: 200 } : { failOn: 'none', pages: 1 }
+          )
+            .rotate()
+            .png()
+            .toBuffer()
           const img = nativeImage.createFromBuffer(pngBuf)
           if (!img.isEmpty()) {
             clipboard.writeImage(img)

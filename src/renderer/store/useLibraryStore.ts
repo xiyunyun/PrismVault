@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   clipboardDir: '',
   clipboardMaxFiles: 10,
   clipboardMaxSizeMB: 30,
+  clipboardRemoveFilePolicy: 'ask',
   previewWheelMode: 'zoom',
   includeOtherFiles: false,
   autoScanOnStartup: false,
@@ -69,6 +70,13 @@ interface ConfirmDialogState extends ConfirmDialogOptions {
 interface ImportConflictDialogState {
   conflicts: ImportConflictItem[]
   resolve: (resolutions: Record<string, ConflictResolution> | null) => void
+}
+
+export type ClipboardRemoveChoice = 'cancel' | 'keep_files' | 'trash_files'
+
+interface ClipboardRemoveDialogState {
+  source: SourceRoot
+  resolve: (res: { action: ClipboardRemoveChoice; dontAskAgain: boolean }) => void
 }
 
 const EMPTY_STATS: LibraryStats = {
@@ -130,6 +138,7 @@ interface LibraryState {
   lastClickedId: number | null
   previewAssetId: number | null
   compareAssetIds: number[]
+  convertAssetIds: number[]
   duplicatesOpen: boolean
   internalDragAssetIds: number[]
   settingsOpen: boolean
@@ -142,6 +151,7 @@ interface LibraryState {
   toast: ToastMessage | null
   confirmDialog: ConfirmDialogState | null
   importConflictDialog: ImportConflictDialogState | null
+  clipboardRemoveDialog: ClipboardRemoveDialogState | null
 
   // Inline quick audio playback state
   playingAudioId: number | null
@@ -189,6 +199,8 @@ interface LibraryState {
   setPreviewAssetId: (id: number | null) => void
   openCompare: (ids: number[]) => void
   closeCompare: () => void
+  openImageConvert: (ids: number[]) => void
+  closeImageConvert: () => void
   openDuplicates: () => void
   closeDuplicates: () => void
   setInternalDragAssetIds: (ids: number[]) => void
@@ -228,6 +240,8 @@ interface LibraryState {
   resolveConfirm: (accepted: boolean) => void
   resolveImportConflicts: (conflicts: ImportConflictItem[]) => Promise<Record<string, ConflictResolution> | null>
   finishImportConflicts: (resolutions: Record<string, ConflictResolution> | null) => void
+  requestRemoveSource: (src: SourceRoot) => Promise<boolean>
+  finishClipboardRemove: (action: ClipboardRemoveChoice, dontAskAgain: boolean) => void
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -284,6 +298,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   lastClickedId: null,
   previewAssetId: null,
   compareAssetIds: [],
+  convertAssetIds: [],
   duplicatesOpen: false,
   internalDragAssetIds: [],
   settingsOpen: false,
@@ -296,6 +311,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   toast: null,
   confirmDialog: null,
   importConflictDialog: null,
+  clipboardRemoveDialog: null,
   playingAudioId: null,
   appInfo: null,
   updateState: null,
@@ -684,6 +700,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   closeCompare: () => set({ compareAssetIds: [] }),
 
+  openImageConvert: (ids) => set({ convertAssetIds: ids }),
+  closeImageConvert: () => set({ convertAssetIds: [] }),
+
   openDuplicates: () => set({ duplicatesOpen: true }),
   closeDuplicates: () => set({ duplicatesOpen: false }),
 
@@ -825,6 +844,72 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (cur) {
       set({ importConflictDialog: null })
       cur.resolve(resolutions)
+    }
+  },
+
+  requestRemoveSource: async (src) => {
+    const { settings, confirm, rootId, setRootId, showToast, refreshAll, updateSettings } = get()
+    let deleteClipboardFiles = false
+
+    if (src.isClipboardRoot) {
+      const policy = settings.clipboardRemoveFilePolicy ?? 'ask'
+      if (policy === 'ask') {
+        const result = await new Promise<{ action: ClipboardRemoveChoice; dontAskAgain: boolean }>((resolve) => {
+          const existing = get().clipboardRemoveDialog
+          if (existing) existing.resolve({ action: 'cancel', dontAskAgain: false })
+          set({ clipboardRemoveDialog: { source: src, resolve } })
+        })
+        if (result.action === 'cancel') return false
+        deleteClipboardFiles = result.action === 'trash_files'
+        if (result.dontAskAgain) {
+          await updateSettings({
+            clipboardRemoveFilePolicy: result.action === 'trash_files' ? 'trash_files' : 'keep_files'
+          })
+        }
+      } else {
+        deleteClipboardFiles = policy === 'trash_files'
+      }
+    } else {
+      const willCleanThumbs = settings.deleteThumbsOnRemoveSource
+      const ok = await confirm({
+        title: `移除索引目录「${src.alias}」`,
+        message: `确定从 PrismVault 中移除索引源「${src.alias}」吗？`,
+        detail: willCleanThumbs
+          ? '将移除该目录的索引记录、备注与分组关联，并同步清理对应缩略图缓存（可在「设置 → 媒体与缓存」中关闭）；绝不会删除硬盘上的任何原始文件。'
+          : '仅移除该目录的索引记录、备注与分组关联，保留已生成的缩略图缓存（可在「设置 → 媒体与缓存」中开启自动清理）；绝不会删除硬盘上的任何原始文件。',
+        confirmText: '确认移除',
+        variant: 'danger'
+      })
+      if (!ok) return false
+    }
+
+    const res = await window.api.sources.remove(src.id, { deleteClipboardFiles })
+    if (rootId === src.id) {
+      setRootId(null)
+    }
+
+    const details: string[] = []
+    if (res.trashedFiles > 0) {
+      details.push(`已将 ${res.trashedFiles} 个剪贴板文件移至回收站`)
+    } else if (src.isClipboardRoot && !deleteClipboardFiles) {
+      details.push('本地剪贴板文件已保留')
+    }
+    if (res.removedThumbs > 0) {
+      details.push(`清理 ${res.removedThumbs} 个缩略图缓存`)
+    }
+    showToast(
+      details.length > 0 ? `已移除「${src.alias}」（${details.join('，')}）` : `已移除索引目录「${src.alias}」`,
+      res.trashedFiles > 0 ? 'info' : 'info'
+    )
+    await refreshAll()
+    return true
+  },
+
+  finishClipboardRemove: (action, dontAskAgain) => {
+    const cur = get().clipboardRemoveDialog
+    if (cur) {
+      set({ clipboardRemoveDialog: null })
+      cur.resolve({ action, dontAskAgain })
     }
   }
 }))

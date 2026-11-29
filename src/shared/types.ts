@@ -10,6 +10,7 @@ export type GridFitMode = 'cover' | 'contain'
 export type BackdropStyle = 'aurora' | 'mica' | 'pastel' | 'solid'
 export type AspectFilter = 'all' | 'landscape' | 'portrait' | 'square'
 export type FileSizeFilter = 'all' | 'small' | 'medium' | 'large'
+export type ClipboardRemoveAction = 'ask' | 'keep_files' | 'trash_files'
 
 export interface AssetExtraMeta {
   fps?: number
@@ -111,6 +112,7 @@ export interface SourceRoot {
   lastScannedAt: number | null
   createdAt: number
   assetCount: number
+  isClipboardRoot?: boolean
 }
 
 export interface ConvertSourceToGroupsResult {
@@ -243,6 +245,7 @@ export interface AppSettings {
   clipboardDir: string
   clipboardMaxFiles: number
   clipboardMaxSizeMB: number
+  clipboardRemoveFilePolicy: ClipboardRemoveAction
   previewWheelMode: 'zoom' | 'navigate'
   includeOtherFiles: boolean
   autoScanOnStartup: boolean
@@ -332,6 +335,27 @@ export interface UpdateInstallResult {
 }
 
 export type ConflictResolution = 'replace' | 'skip' | 'keep_both'
+
+export type ImageConvertFormat = 'jpg' | 'png' | 'webp' | 'avif' | 'tiff'
+
+export interface ImageConvertOptions {
+  assetIds: number[]
+  targetFormat: ImageConvertFormat
+  quality: number
+  background: string
+  outputMode: 'same_dir' | 'custom_dir'
+  outputDir?: string
+  copyMetadata: boolean
+  trashOriginal: boolean
+}
+
+export interface ImageConvertResult {
+  converted: number
+  skipped: number
+  failed: Array<{ fileName: string; error: string }>
+  createdAssetIds: number[]
+  trashedOriginals: number
+}
 
 export interface ImportConflictItem {
   incomingPath: string
@@ -434,7 +458,10 @@ export interface XiyunApi {
     list: () => Promise<SourceRoot[]>
     pickAndAdd: () => Promise<SourceRoot | null>
     addPath: (dirPath: string, alias?: string) => Promise<SourceRoot>
-    remove: (id: number) => Promise<{ removedThumbs: number }>
+    remove: (
+      id: number,
+      opts?: { deleteClipboardFiles?: boolean }
+    ) => Promise<{ removedThumbs: number; trashedFiles: number }>
     update: (id: number, patch: { alias?: string; watchEnabled?: boolean; ignorePatterns?: string[] }) => Promise<SourceRoot>
     scan: (id?: number) => Promise<void>
     convertToGroups: (id: number) => Promise<ConvertSourceToGroupsResult>
@@ -445,6 +472,7 @@ export interface XiyunApi {
     getById: (id: number) => Promise<Asset | null>
     updateNote: (id: number, note: string) => Promise<void>
     batchAppendNote: (ids: number[], text: string) => Promise<void>
+    clearNotes: (ids: number[]) => Promise<number>
     setStatus: (ids: number[], status: AssetStatus) => Promise<void>
     restoreAllHidden: () => Promise<number>
     setFavorite: (ids: number[], isFavorite: boolean) => Promise<void>
@@ -465,6 +493,8 @@ export interface XiyunApi {
       extraMetaPatch?: Partial<AssetExtraMeta>
     ) => Promise<string | null>
     getMissingModelThumbs: () => Promise<MissingModelThumbItem[]>
+    convertImages: (opts: ImageConvertOptions) => Promise<ImageConvertResult>
+    pickConvertOutputDir: () => Promise<string | null>
   }
   groups: {
     listTree: () => Promise<GroupNode[]>

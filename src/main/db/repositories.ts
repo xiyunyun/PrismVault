@@ -1,5 +1,5 @@
 import path from 'path'
-import { getDb } from './index'
+import { getClipboardDir, getDb } from './index'
 import type {
   AppSettings,
   Asset,
@@ -42,6 +42,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   clipboardDir: '',
   clipboardMaxFiles: 10,
   clipboardMaxSizeMB: 30,
+  clipboardRemoveFilePolicy: 'ask',
   previewWheelMode: 'zoom',
   includeOtherFiles: false,
   autoScanOnStartup: false,
@@ -132,6 +133,8 @@ function mapSourceRow(row: SourceRootRow): SourceRoot {
   } catch {
     // keep default
   }
+  const clipDirNorm = path.resolve(getClipboardDir()).toLowerCase()
+  const rowPathNorm = path.resolve(row.path).toLowerCase()
   return {
     id: Number(row.id),
     path: row.path,
@@ -140,7 +143,8 @@ function mapSourceRow(row: SourceRootRow): SourceRoot {
     ignorePatterns: patterns,
     lastScannedAt: row.last_scanned_at ? Number(row.last_scanned_at) : null,
     createdAt: Number(row.created_at),
-    assetCount: Number(row.asset_count ?? 0)
+    assetCount: Number(row.asset_count ?? 0),
+    isClipboardRoot: rowPathNorm === clipDirNorm
   }
 }
 
@@ -246,6 +250,12 @@ export function getAssetThumbRefsByRootId(rootId: number): Array<{ id: number; t
     .prepare('SELECT id, thumb_path FROM assets WHERE root_id = ?')
     .all(rootId) as Array<{ id: number; thumb_path: string | null }>
   return rows.map((r) => ({ id: Number(r.id), thumbPath: r.thumb_path }))
+}
+
+export function getAssetFilePathsByRootId(rootId: number): string[] {
+  const db = getDb()
+  const rows = db.prepare('SELECT file_path FROM assets WHERE root_id = ?').all(rootId) as Array<{ file_path: string }>
+  return rows.map((r) => r.file_path)
 }
 
 export function deleteSourceRoot(id: number): void {
@@ -1093,6 +1103,27 @@ export function batchAppendNote(ids: number[], text: string): void {
     db.exec('ROLLBACK')
     throw err
   }
+}
+
+export function batchClearNotes(ids: number[]): number {
+  if (ids.length === 0) return 0
+  const db = getDb()
+  let cleared = 0
+  db.exec('BEGIN')
+  try {
+    for (const idChunk of chunkArray(ids, 900)) {
+      const placeholders = idChunk.map(() => '?').join(',')
+      const res = db
+        .prepare(`UPDATE assets SET note = '' WHERE id IN (${placeholders}) AND TRIM(note) != ''`)
+        .run(...idChunk)
+      cleared += Number(res.changes)
+    }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+  return cleared
 }
 
 export function setAssetsStatus(ids: number[], status: AssetStatus): void {

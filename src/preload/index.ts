@@ -6,7 +6,7 @@ const api: XiyunApi = {
     list: () => ipcRenderer.invoke('sources:list'),
     pickAndAdd: () => ipcRenderer.invoke('sources:pickAndAdd'),
     addPath: (dirPath, alias) => ipcRenderer.invoke('sources:addPath', dirPath, alias),
-    remove: (id) => ipcRenderer.invoke('sources:remove', id),
+    remove: (id, opts) => ipcRenderer.invoke('sources:remove', id, opts),
     update: (id, patch) => ipcRenderer.invoke('sources:update', id, patch),
     scan: (id) => ipcRenderer.invoke('sources:scan', id),
     convertToGroups: (id) => ipcRenderer.invoke('sources:convertToGroups', id)
@@ -17,6 +17,7 @@ const api: XiyunApi = {
     getById: (id) => ipcRenderer.invoke('assets:getById', id),
     updateNote: (id, note) => ipcRenderer.invoke('assets:updateNote', id, note),
     batchAppendNote: (ids, text) => ipcRenderer.invoke('assets:batchAppendNote', ids, text),
+    clearNotes: (ids) => ipcRenderer.invoke('assets:clearNotes', ids),
     setStatus: (ids, status) => ipcRenderer.invoke('assets:setStatus', ids, status),
     restoreAllHidden: () => ipcRenderer.invoke('assets:restoreAllHidden'),
     setFavorite: (ids, isFavorite) => ipcRenderer.invoke('assets:setFavorite', ids, isFavorite),
@@ -30,7 +31,9 @@ const api: XiyunApi = {
     parseCad: (id) => ipcRenderer.invoke('assets:parseCad', id),
     saveRenderedThumb: (id, pngDataUrl, extraMetaPatch) =>
       ipcRenderer.invoke('assets:saveRenderedThumb', id, pngDataUrl, extraMetaPatch),
-    getMissingModelThumbs: () => ipcRenderer.invoke('assets:getMissingModelThumbs')
+    getMissingModelThumbs: () => ipcRenderer.invoke('assets:getMissingModelThumbs'),
+    convertImages: (opts) => ipcRenderer.invoke('assets:convertImages', opts),
+    pickConvertOutputDir: () => ipcRenderer.invoke('assets:pickConvertOutputDir')
   },
   groups: {
     listTree: () => ipcRenderer.invoke('groups:listTree'),

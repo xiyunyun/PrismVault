@@ -699,12 +699,45 @@ export const InlinePreview: React.FC = () => {
     return () => el.removeEventListener('wheel', onWheel)
   }, [asset, previewWheelMode, handleThrottledWheelNavigate])
 
+  const handleCopyPreviewAsset = useCallback(async () => {
+    if (!asset) return
+    if (asset.mediaType === 'image') {
+      if (asset.status === 'missing') {
+        showToast('原文件已离线，无法复制图片画面', 'error')
+        return
+      }
+      const res = await window.api.system.copyFilesToClipboard([asset.filePath], 'image')
+      showToast(
+        res.ok ? '已复制图片画面到剪贴板（可直接粘贴到 PS / PPT / 微信）' : res.error || '复制图片失败',
+        res.ok ? 'success' : 'error'
+      )
+      return
+    }
+    if (asset.status === 'missing') {
+      showToast('原文件已离线，无法复制文件', 'error')
+      return
+    }
+    const res = await window.api.system.copyFilesToClipboard([asset.filePath], 'file')
+    showToast(
+      res.ok ? '已复制文件到剪贴板（可粘贴到微信 / 资源管理器 / 软件）' : res.error || '复制文件失败',
+      res.ok ? 'success' : 'error'
+    )
+  }, [asset, showToast])
+
   useEffect(() => {
     if (!asset) return
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable
       if (isEditing) return
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const selText = window.getSelection()?.toString()
+        if (selText && selText.length > 0) return
+        e.preventDefault()
+        void handleCopyPreviewAsset()
+        return
+      }
 
       if (e.key === 'Escape') {
         if (eyedropperActive) {
@@ -734,7 +767,7 @@ export const InlinePreview: React.FC = () => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [asset, eyedropperActive, goPrev, goNext, setPreviewAssetId, toggleFavorite])
+  }, [asset, eyedropperActive, goPrev, goNext, setPreviewAssetId, toggleFavorite, handleCopyPreviewAsset])
 
   const handleCaptureVideoCover = async () => {
     const vid = videoElRef.current
@@ -1065,20 +1098,37 @@ export const InlinePreview: React.FC = () => {
         {/* Right: Media-specific Controls & System Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
           {asset.mediaType === 'image' && (
-            <button
-              type="button"
-              onClick={() => setEyedropperActive((v) => !v)}
-              className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-              style={{
-                backgroundColor: eyedropperActive ? 'var(--bg-active)' : 'var(--bg-surface)',
-                borderColor: eyedropperActive ? 'var(--accent)' : 'var(--border-subtle)',
-                color: eyedropperActive ? 'var(--accent)' : 'var(--text-secondary)'
-              }}
-              title="像素吸管取色器 (快捷键 I)"
-            >
-              <Pipette className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{eyedropperActive ? '取色中' : '取色'}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void handleCopyPreviewAsset()}
+                className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)'
+                }}
+                title="复制图片画面到剪贴板 (快捷键 Ctrl+C)"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">复制画面</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setEyedropperActive((v) => !v)}
+                className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: eyedropperActive ? 'var(--bg-active)' : 'var(--bg-surface)',
+                  borderColor: eyedropperActive ? 'var(--accent)' : 'var(--border-subtle)',
+                  color: eyedropperActive ? 'var(--accent)' : 'var(--text-secondary)'
+                }}
+                title="像素吸管取色器 (快捷键 I)"
+              >
+                <Pipette className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{eyedropperActive ? '取色中' : '取色'}</span>
+              </button>
+            </>
           )}
 
           {asset.mediaType === 'video' && !videoError && (

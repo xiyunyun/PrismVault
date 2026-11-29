@@ -158,11 +158,18 @@ export const TopToolbar: React.FC = () => {
     (hasNoteOnly ? 1 : 0) +
     (colorHex ? 1 : 0)
 
-  const comparableImageIds = useMemo(() => {
-    if (selectedIds.length < 2 || selectedIds.length > 4) return []
+  const comparableTarget = useMemo<{ ids: number[]; type: 'image' | 'video' } | null>(() => {
+    if (selectedIds.length < 2 || selectedIds.length > 4) return null
     const set = new Set(selectedIds)
-    const imgs = assets.filter((a) => set.has(a.id) && a.mediaType === 'image')
-    return imgs.length >= 2 ? imgs.map((a) => a.id) : []
+    const selected = assets.filter((a) => set.has(a.id))
+    if (selected.length < 2 || selected.length > 4) return null
+    if (selected.every((a) => a.mediaType === 'image')) {
+      return { ids: selected.map((a) => a.id), type: 'image' }
+    }
+    if (selected.every((a) => a.mediaType === 'video')) {
+      return { ids: selected.map((a) => a.id), type: 'video' }
+    }
+    return null
   }, [selectedIds, assets])
 
   // Context-aware extension list: if specific media types are selected, show only extensions present under those types
@@ -252,17 +259,23 @@ export const TopToolbar: React.FC = () => {
 
         {/* Right: Compare, Filter Toggle, View Mode, Grid Ratio, Zoom Slider, Sort */}
         <div className="flex items-center flex-wrap gap-2">
-          {/* Multi-Image Compare Button (visible when 2~4 images selected) */}
-          {comparableImageIds.length >= 2 && (
+          {/* Multi-Image / Multi-Video Compare Button (visible when 2~4 images or 2~4 videos selected) */}
+          {comparableTarget && (
             <button
               type="button"
-              onClick={() => openCompare(comparableImageIds)}
+              onClick={() => openCompare(comparableTarget.ids)}
               className="h-8 px-2.5 rounded-md text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer shadow-sm hover:opacity-95 transition-opacity"
               style={{ backgroundColor: 'var(--accent-solid)' }}
-              title="进入多图并排 / 卷帘对比模式（快捷键 C）"
+              title={
+                comparableTarget.type === 'video'
+                  ? '进入多路视频并排同步 / 卷帘对比模式（快捷键 C）'
+                  : '进入多图并排 / 卷帘对比模式（快捷键 C）'
+              }
             >
               <Columns2 className="w-3.5 h-3.5" />
-              <span>对比 ({comparableImageIds.length})</span>
+              <span>
+                {comparableTarget.type === 'video' ? '视频对比' : '图片对比'} ({comparableTarget.ids.length})
+              </span>
             </button>
           )}
 

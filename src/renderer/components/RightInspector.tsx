@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   Edit3,
+  Eraser,
   ExternalLink,
   Eye,
   EyeOff,
@@ -20,6 +21,7 @@ import {
   Music,
   Palette,
   Plus,
+  RefreshCw,
   StickyNote,
   Tag,
   Trash2,
@@ -51,6 +53,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
     selectedIds,
     previewAssetId,
     setPreviewAssetId,
+    openImageConvert,
     toggleFavorite,
     setColorHex,
     updateAssetNoteLocal,
@@ -65,6 +68,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
       selectedIds: s.selectedIds,
       previewAssetId: s.previewAssetId,
       setPreviewAssetId: s.setPreviewAssetId,
+      openImageConvert: s.openImageConvert,
       toggleFavorite: s.toggleFavorite,
       setColorHex: s.setColorHex,
       updateAssetNoteLocal: s.updateAssetNoteLocal,
@@ -380,9 +384,49 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
           >
             应用到选中的 {ids.length} 个文件
           </button>
+          {(() => {
+            const notedIds = selectedAssets
+              .filter((a) => Boolean(a.note && a.note.trim().length > 0))
+              .map((a) => a.id)
+            if (notedIds.length === 0) return null
+            return (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await confirm({
+                    title: `清空备注（${notedIds.length} 项）`,
+                    message: `确定清空已选中的 ${notedIds.length} 个素材的备注内容吗？`,
+                    detail: '清空后备注无法自动恢复，不会影响原始媒体文件。',
+                    confirmText: '确认清空',
+                    variant: 'warning'
+                  })
+                  if (!ok) return
+                  const cleared = await window.api.assets.clearNotes(notedIds)
+                  showToast(`已清空 ${cleared} 个素材的备注`)
+                  await refreshAll()
+                }}
+                className="w-full h-8 rounded-md border text-xs flex items-center justify-center gap-1.5 hover:bg-amber-500/10 cursor-pointer"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--warning)' }}
+              >
+                <Eraser className="w-3.5 h-3.5" />
+                <span>清空已选中的 {notedIds.length} 个备注</span>
+              </button>
+            )
+          })()}
         </section>
 
         <section className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+          {selectedAssets.every((a) => a.mediaType === 'image') && (
+            <button
+              type="button"
+              onClick={() => openImageConvert(ids)}
+              className="w-full h-9 rounded-md border text-xs font-medium flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>批量转换图片格式 ({ids.length} 张)...</span>
+            </button>
+          )}
           {selectedAssets.every((a) => a.status === 'hidden') ? (
             <button
               type="button"
@@ -698,6 +742,23 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             <span>路径</span>
           </button>
         </div>
+
+        {asset.mediaType === 'image' && (
+          <button
+            type="button"
+            onClick={() => openImageConvert([asset.id])}
+            className="w-full h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--accent)'
+            }}
+            title="转换图片格式为 JPG / PNG / WebP / AVIF / TIFF"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>转换图片格式...</span>
+          </button>
+        )}
 
         {asset.status === 'hidden' && (
           <button
