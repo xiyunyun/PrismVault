@@ -1,10 +1,10 @@
 {
-  "version": "0.7.0",
-  "tagName": "v0.7.0",
-  "name": "PrismVault v0.7.0",
-  "publishedAt": "2026-11-29T10:41:35.899Z",
-  "htmlUrl": "https://github.com/xiyunyun/PrismVault/releases/tag/v0.7.0",
-  "notes": "### PrismVault v0.7.0 — 视频同步与卷帘对比、批量图片格式转换器、内嵌复制画面及右键菜单体验升级\n\n- **多路视频对比板块**：选中 2–4 个视频按 `C` 键或点击顶部/右键「视频对比」，支持 2–4 路并排同步/独立播放与 2 路实时卷帘对比，内置全局进度拖拽、多时长对齐切换、`←/→` 逐帧步进、`0.25x~2x` 倍速、循环播放、单路音频独奏防混音以及画面同步/独立缩放平移。\n- **批量图片格式转换器**：在右键菜单或右侧栏一键将图片（含 PNG / WebP / PSD / PSB / SVG 等）批量转换为 `JPG / PNG / WebP / AVIF / TIFF`，支持画质调节、透明区域转 JPG 自选底色填充、SVG 高清栅格化、同名防覆盖编号、自动入库并可选继承原图分组/收藏/备注。\n- **内嵌预览与备注操作增强**：图片内嵌预览支持 `Ctrl + C` 或工具栏按钮直接复制图像画面至剪贴板（保留备注文本拖选复制，`.svg` 高清光栅化）；右键菜单及右侧栏多选面板新增「删除备注 / 删除 N 个备注」批量清空能力。\n- **剪贴板导入源移除策略**：移除 PrismVault 托管的「剪贴板导入」索引源时弹出三选一提示（仅移除索引保留本地文件 / 同时移至系统回收站并移除），支持勾选「今后不再弹出」并在「设置 → 媒体与缓存」随时切换。\n- **菜单层级与边缘定位修复**：使用 Portal 将左侧栏与画布右键菜单及弹窗挂载至顶层，彻底修复 `backdrop-filter` 材质下菜单被画布遮挡问题；重写「添加到分组」多级菜单链式紧贴定位算法，边缘自动折返不乱飞，并新增 120ms 悬停防抖与第 0 列快捷分组搜索。",
+  "version": "0.8.0",
+  "tagName": "v0.8.0",
+  "name": "PrismVault v0.8.0",
+  "publishedAt": "2026-12-01T11:17:16.099Z",
+  "htmlUrl": "https://github.com/xiyunyun/PrismVault/releases/tag/v0.8.0",
+  "notes": "### PrismVault v0.8.0 — 横竖双排与卷帘对比、对比拖拽调序、结构化分组同步本地目录及监听提示修复\n\n- **横竖对比与拖拽自定义排序**：图片与视频对比均新增「横向 / 竖向」布局切换（并排模式支持上下堆叠，更适合横屏图与宽屏视频；2 项卷帘模式同步支持左右/上下卷帘与一键互换 A/B 顺序）；进入对比严格按用户点击选择顺序排列，并支持按住板块底部栏自由拖拽调整对比顺序。\n- **结构化自定义分组可选同步本地文件夹**：在「设置 → 索引目录源」新增「结构化分组变更同步到本地文件夹」开关（默认关闭，仅对通过「转换为自定义分组结构 / 生成分组」创建的结构化分组生效）；开启后，新建子分组、重命名、拖拽调整层级、同盘素材拖入归组将同步更新本地目录与文件路径，删除子分组安全移至 Windows 回收站（挂载根目录本体与普通手动分组永不受影响）。\n- **分组同步首次提示与常驻悬浮说明**：首次点击「转换为自定义分组结构 / 生成分组」时弹出一次性说明弹窗（强制 3 秒倒计时后可关闭，关闭后不再弹出）；并在「自定义分组」标题旁与「生成分组」按钮旁新增常驻小感叹号图标，悬停即可查看说明与当前同步状态。\n- **修复设置开关提示文字颠倒 Bug**：修复「实时监听此目录变更」及关闭最小化托盘、开机自启、视频悬停预览等异步开关在开启/关闭时 Toast 提示文字相反的问题。",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "PrismVault.Setup.0.7.0.exe",
-      "size": 107737531,
-      "sha256": "a4fd8a76551e9017748ee9fedd360b85235a5d2a2680ce70f813954b39ae4a44",
-      "downloadUrl": "https://github.com/xiyunyun/PrismVault/releases/download/v0.7.0/PrismVault.Setup.0.7.0.exe"
+      "name": "PrismVault.Setup.0.8.0.exe",
+      "size": 107744686,
+      "sha256": "1f4155b91d3b9257ce03c87411a279ef933d5eb1b865cc2b3930e6161dd175f9",
+      "downloadUrl": "https://github.com/xiyunyun/PrismVault/releases/download/v0.8.0/PrismVault.Setup.0.8.0.exe"
     },
     "portable": {
-      "name": "PrismVault-0.7.0-win.zip",
-      "size": 145973216,
-      "sha256": "0ceaeaa41957dd4ed208ea527f9a16102e19b9d1fa264bbc135e5191a63fd48f",
-      "downloadUrl": "https://github.com/xiyunyun/PrismVault/releases/download/v0.7.0/PrismVault-0.7.0-win.zip"
+      "name": "PrismVault-0.8.0-win.zip",
+      "size": 145984510,
+      "sha256": "30d2c6673ef63aca3129fd24935a42ed1c9fa1515e6e0cf082aaba8f1874b191",
+      "downloadUrl": "https://github.com/xiyunyun/PrismVault/releases/download/v0.8.0/PrismVault-0.8.0-win.zip"
     }
   }
 }

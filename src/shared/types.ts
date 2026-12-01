@@ -159,6 +159,8 @@ export interface GroupFlat {
   sortOrder: number
   createdAt: number
   assetCount: number
+  sourceRootId?: number | null
+  linkedDirPath?: string | null
 }
 
 export interface GroupNode extends GroupFlat {
@@ -257,6 +259,8 @@ export interface AppSettings {
   autoCheckUpdates: boolean
   updateMirrorUrl: string
   deleteThumbsOnRemoveSource: boolean
+  syncStructuredGroupsToDisk: boolean
+  structuredGroupSyncNoticeSeen: boolean
   lastSeenVersion: string
 }
 

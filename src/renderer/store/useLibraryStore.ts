@@ -51,6 +51,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCheckUpdates: true,
   updateMirrorUrl: '',
   deleteThumbsOnRemoveSource: true,
+  syncStructuredGroupsToDisk: false,
+  structuredGroupSyncNoticeSeen: false,
   lastSeenVersion: ''
 }
 
@@ -77,6 +79,10 @@ export type ClipboardRemoveChoice = 'cancel' | 'keep_files' | 'trash_files'
 interface ClipboardRemoveDialogState {
   source: SourceRoot
   resolve: (res: { action: ClipboardRemoveChoice; dontAskAgain: boolean }) => void
+}
+
+interface StructuredGroupNoticeDialogState {
+  resolve: () => void
 }
 
 const EMPTY_STATS: LibraryStats = {
@@ -152,6 +158,7 @@ interface LibraryState {
   confirmDialog: ConfirmDialogState | null
   importConflictDialog: ImportConflictDialogState | null
   clipboardRemoveDialog: ClipboardRemoveDialogState | null
+  structuredGroupNoticeDialog: StructuredGroupNoticeDialogState | null
 
   // Inline quick audio playback state
   playingAudioId: number | null
@@ -198,6 +205,7 @@ interface LibraryState {
   toggleFavorite: (ids: number[], forceValue?: boolean) => Promise<void>
   setPreviewAssetId: (id: number | null) => void
   openCompare: (ids: number[]) => void
+  reorderCompareAssets: (orderedIds: number[]) => void
   closeCompare: () => void
   openImageConvert: (ids: number[]) => void
   closeImageConvert: () => void
@@ -242,6 +250,8 @@ interface LibraryState {
   finishImportConflicts: (resolutions: Record<string, ConflictResolution> | null) => void
   requestRemoveSource: (src: SourceRoot) => Promise<boolean>
   finishClipboardRemove: (action: ClipboardRemoveChoice, dontAskAgain: boolean) => void
+  showStructuredGroupNoticeIfNeeded: () => Promise<void>
+  finishStructuredGroupNotice: () => Promise<void>
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -312,6 +322,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   confirmDialog: null,
   importConflictDialog: null,
   clipboardRemoveDialog: null,
+  structuredGroupNoticeDialog: null,
   playingAudioId: null,
   appInfo: null,
   updateState: null,
@@ -698,6 +709,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ compareAssetIds: unique, previewAssetId: null, playingAudioId: null })
   },
 
+  reorderCompareAssets: (orderedIds) => {
+    const unique = Array.from(new Set(orderedIds)).slice(0, 4)
+    if (unique.length >= 2) {
+      set({ compareAssetIds: unique })
+    }
+  },
+
   closeCompare: () => set({ compareAssetIds: [] }),
 
   openImageConvert: (ids) => set({ convertAssetIds: ids }),
@@ -911,5 +929,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       set({ clipboardRemoveDialog: null })
       cur.resolve({ action, dontAskAgain })
     }
+  },
+
+  showStructuredGroupNoticeIfNeeded: async () => {
+    if (get().settings.structuredGroupSyncNoticeSeen) return
+    await new Promise<void>((resolve) => {
+      const existing = get().structuredGroupNoticeDialog
+      if (existing) existing.resolve()
+      set({ structuredGroupNoticeDialog: { resolve } })
+    })
+  },
+
+  finishStructuredGroupNotice: async () => {
+    const cur = get().structuredGroupNoticeDialog
+    if (!cur) return
+    set({ structuredGroupNoticeDialog: null })
+    await get().updateSettings({ structuredGroupSyncNoticeSeen: true })
+    cur.resolve()
   }
 }))

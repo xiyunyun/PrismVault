@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowLeft,
+  ArrowLeftRight,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Columns2,
+  GripVertical,
   Heart,
   Link2,
   Link2Off,
@@ -12,6 +15,7 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  Rows2,
   SlidersHorizontal,
   Volume2,
   VolumeX,
@@ -41,10 +45,11 @@ function formatClock(sec: number): string {
 }
 
 export const VideoCompareView: React.FC = () => {
-  const { assets, compareAssetIds, closeCompare, toggleFavorite } = useLibraryStore(
+  const { assets, compareAssetIds, reorderCompareAssets, closeCompare, toggleFavorite } = useLibraryStore(
     useShallow((s) => ({
       assets: s.assets,
       compareAssetIds: s.compareAssetIds,
+      reorderCompareAssets: s.reorderCompareAssets,
       closeCompare: s.closeCompare,
       toggleFavorite: s.toggleFavorite
     }))
@@ -58,6 +63,7 @@ export const VideoCompareView: React.FC = () => {
   }, [assets, compareAssetIds])
 
   const [mode, setMode] = useState<'side-by-side' | 'curtain'>('side-by-side')
+  const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
   const [syncPlayback, setSyncPlayback] = useState(true)
   const [alignMode, setAlignMode] = useState<'time' | 'percent'>('time')
   const [isPlaying, setIsPlaying] = useState(false)
@@ -74,6 +80,8 @@ export const VideoCompareView: React.FC = () => {
   const [perItemView, setPerItemView] = useState<Record<number, CellViewport>>({})
   const [activeItemId, setActiveItemId] = useState<number | null>(null)
   const [curtainPct, setCurtainPct] = useState(50)
+  const [draggingAssetId, setDraggingAssetId] = useState<number | null>(null)
+  const [dragOverAssetId, setDragOverAssetId] = useState<number | null>(null)
 
   const videoRefs = useRef<Record<number, HTMLVideoElement | null>>({})
   const draggingPanRef = useRef<{
@@ -84,6 +92,8 @@ export const VideoCompareView: React.FC = () => {
     origY: number
   } | null>(null)
   const draggingCurtainRef = useRef(false)
+  const orientationRef = useRef(orientation)
+  orientationRef.current = orientation
   const stageRootRef = useRef<HTMLDivElement>(null)
   const curtainStageRef = useRef<HTMLDivElement>(null)
 
@@ -320,7 +330,10 @@ export const VideoCompareView: React.FC = () => {
     const onMove = (e: MouseEvent) => {
       if (draggingCurtainRef.current && curtainStageRef.current) {
         const rect = curtainStageRef.current.getBoundingClientRect()
-        const pct = Math.max(2, Math.min(98, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100))
+        const pct =
+          orientationRef.current === 'vertical'
+            ? Math.max(2, Math.min(98, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100))
+            : Math.max(2, Math.min(98, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100))
         setCurtainPct(pct)
         return
       }
@@ -432,12 +445,34 @@ export const VideoCompareView: React.FC = () => {
     }
   }
 
+  const handleReorderDrop = (sourceId: number, targetId: number) => {
+    if (sourceId === targetId) return
+    const currentOrder = items.map((i) => i.id)
+    const fromIdx = currentOrder.indexOf(sourceId)
+    const toIdx = currentOrder.indexOf(targetId)
+    if (fromIdx === -1 || toIdx === -1) return
+    const next = currentOrder.slice()
+    next.splice(fromIdx, 1)
+    next.splice(toIdx, 0, sourceId)
+    reorderCompareAssets(next)
+  }
+
   const displayedScale = syncModeActive
     ? scale
     : (perItemView[activeItemId ?? items[0].id]?.scale ?? 1)
 
-  const gridColsClass =
-    items.length === 2 ? 'grid-cols-2' : items.length === 3 ? 'grid-cols-3' : 'grid-cols-2 grid-rows-2'
+  const gridLayoutClass =
+    orientation === 'vertical'
+      ? items.length === 2
+        ? 'grid-cols-1 grid-rows-2'
+        : items.length === 3
+          ? 'grid-cols-1 grid-rows-3'
+          : 'grid-cols-1 grid-rows-4'
+      : items.length === 2
+        ? 'grid-cols-2 grid-rows-1'
+        : items.length === 3
+          ? 'grid-cols-3 grid-rows-1'
+          : 'grid-cols-2 grid-rows-2'
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden select-none">
@@ -492,6 +527,60 @@ export const VideoCompareView: React.FC = () => {
                 <span>卷帘对比</span>
               </button>
             </div>
+          )}
+
+          {/* Orientation Switcher: Horizontal vs Vertical */}
+          <div
+            className="flex items-center p-0.5 rounded-md border text-xs"
+            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+          >
+            <button
+              type="button"
+              onClick={() => setOrientation('horizontal')}
+              className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
+              style={{
+                backgroundColor: orientation === 'horizontal' ? 'var(--accent-solid)' : 'transparent',
+                color: orientation === 'horizontal' ? '#fff' : 'var(--text-secondary)'
+              }}
+              title={mode === 'curtain' ? '左右卷帘对比' : '横向并排对比（适合竖屏视频）'}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>横向</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrientation('vertical')}
+              className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
+              style={{
+                backgroundColor: orientation === 'vertical' ? 'var(--accent-solid)' : 'transparent',
+                color: orientation === 'vertical' ? '#fff' : 'var(--text-secondary)'
+              }}
+              title={mode === 'curtain' ? '上下卷帘对比' : '竖向堆叠对比（适合横屏视频）'}
+            >
+              <Rows2 className="w-3.5 h-3.5" />
+              <span>竖向</span>
+            </button>
+          </div>
+
+          {mode === 'curtain' && items.length === 2 && (
+            <button
+              type="button"
+              onClick={() => reorderCompareAssets([items[1].id, items[0].id])}
+              className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)'
+              }}
+              title="互换 A / B 顺序"
+            >
+              {orientation === 'vertical' ? (
+                <ArrowUpDown className="w-3.5 h-3.5" />
+              ) : (
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+              )}
+              <span>互换顺序</span>
+            </button>
           )}
 
           {mode === 'side-by-side' && (
@@ -595,10 +684,15 @@ export const VideoCompareView: React.FC = () => {
               }}
             />
 
-            {/* Left / Clipped Video (A) */}
+            {/* Left / Top Clipped Video (A) */}
             <div
               className="absolute inset-0 flex items-center justify-center pointer-events-none"
-              style={{ clipPath: `inset(0 ${100 - curtainPct}% 0 0)` }}
+              style={{
+                clipPath:
+                  orientation === 'vertical'
+                    ? `inset(0 0 ${100 - curtainPct}% 0)`
+                    : `inset(0 ${100 - curtainPct}% 0 0)`
+              }}
             >
               <video
                 ref={(el) => {
@@ -621,22 +715,40 @@ export const VideoCompareView: React.FC = () => {
             </div>
 
             {/* Draggable Curtain Handle */}
-            <div
-              onMouseDown={(e) => {
-                e.stopPropagation()
-                draggingCurtainRef.current = true
-              }}
-              className="absolute top-0 bottom-0 w-8 -ml-4 cursor-ew-resize flex items-center justify-center z-20"
-              style={{ left: `${curtainPct}%` }}
-            >
-              <div className="w-[2px] h-full bg-white/90 shadow-[0_0_8px_rgba(0,0,0,0.65)]" />
-              <div className="absolute w-8 h-8 rounded-full bg-black/75 border-2 border-white text-white flex items-center justify-center text-xs shadow-xl">
-                ↔
+            {orientation === 'vertical' ? (
+              <div
+                onMouseDown={(e) => {
+                  e.stopPropagation()
+                  draggingCurtainRef.current = true
+                }}
+                className="absolute left-0 right-0 h-8 -mt-4 cursor-ns-resize flex items-center justify-center z-20"
+                style={{ top: `${curtainPct}%` }}
+              >
+                <div className="h-[2px] w-full bg-white/90 shadow-[0_0_8px_rgba(0,0,0,0.65)]" />
+                <div className="absolute w-8 h-8 rounded-full bg-black/75 border-2 border-white text-white flex items-center justify-center text-xs shadow-xl">
+                  ↕
+                </div>
               </div>
-            </div>
+            ) : (
+              <div
+                onMouseDown={(e) => {
+                  e.stopPropagation()
+                  draggingCurtainRef.current = true
+                }}
+                className="absolute top-0 bottom-0 w-8 -ml-4 cursor-ew-resize flex items-center justify-center z-20"
+                style={{ left: `${curtainPct}%` }}
+              >
+                <div className="w-[2px] h-full bg-white/90 shadow-[0_0_8px_rgba(0,0,0,0.65)]" />
+                <div className="absolute w-8 h-8 rounded-full bg-black/75 border-2 border-white text-white flex items-center justify-center text-xs shadow-xl">
+                  ↔
+                </div>
+              </div>
+            )}
 
             {/* Floating Labels with Solo Audio Switch */}
-            <div className="absolute bottom-4 left-4 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/75 text-white text-xs backdrop-blur-sm max-w-[42%]">
+            <div
+              className={`absolute ${orientation === 'vertical' ? 'top-4 left-4' : 'bottom-4 left-4'} flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/75 text-white text-xs backdrop-blur-sm max-w-[42%]`}
+            >
               <button
                 type="button"
                 onClick={(e) => {
@@ -658,7 +770,9 @@ export const VideoCompareView: React.FC = () => {
               </span>
             </div>
 
-            <div className="absolute bottom-4 right-4 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/75 text-white text-xs backdrop-blur-sm max-w-[42%]">
+            <div
+              className={`absolute ${orientation === 'vertical' ? 'bottom-4 left-4' : 'bottom-4 right-4'} flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/75 text-white text-xs backdrop-blur-sm max-w-[42%]`}
+            >
               <button
                 type="button"
                 onClick={(e) => {
@@ -681,19 +795,45 @@ export const VideoCompareView: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div className={`flex-1 min-h-0 grid ${gridColsClass} gap-2 p-2.5 overflow-hidden`}>
-            {items.map((item) => {
+          <div className={`flex-1 min-h-0 grid ${gridLayoutClass} gap-2 p-2.5 overflow-hidden`}>
+            {items.map((item, idx) => {
               const cellView = getCellView(item.id)
               const isFocusedCell = !syncView && activeItemId === item.id
               const isUnmuted = unmutedId === item.id
+              const isDragTarget = dragOverAssetId === item.id && draggingAssetId != null && draggingAssetId !== item.id
+              const isDraggingThis = draggingAssetId === item.id
               return (
                 <div
                   key={item.id}
                   data-compare-cell-id={item.id}
                   onMouseDown={(e) => handleStartPan(e, item.id)}
-                  className="relative rounded-xl border overflow-hidden flex flex-col bg-black/25 transition-colors"
+                  onDragOver={(e) => {
+                    if (draggingAssetId == null || draggingAssetId === item.id) return
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                    if (dragOverAssetId !== item.id) setDragOverAssetId(item.id)
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverAssetId === item.id) setDragOverAssetId(null)
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    const srcId = draggingAssetId ?? Number(e.dataTransfer.getData('text/plain'))
+                    setDraggingAssetId(null)
+                    setDragOverAssetId(null)
+                    if (srcId && Number.isFinite(srcId)) {
+                      handleReorderDrop(srcId, item.id)
+                    }
+                  }}
+                  className="relative rounded-xl border overflow-hidden flex flex-col bg-black/25 transition-all"
                   style={{
-                    borderColor: isFocusedCell ? 'var(--accent)' : 'var(--border-subtle)',
+                    borderColor: isDragTarget
+                      ? 'var(--accent)'
+                      : isFocusedCell
+                        ? 'var(--accent)'
+                        : 'var(--border-subtle)',
+                    boxShadow: isDragTarget ? '0 0 0 2px var(--accent)' : undefined,
+                    opacity: isDraggingThis ? 0.55 : 1,
                     cursor: cellView.scale > 1.01 ? 'grab' : 'default'
                   }}
                 >
@@ -719,18 +859,39 @@ export const VideoCompareView: React.FC = () => {
                     />
                   </div>
 
-                  {/* Per-Video Metadata & Audio Footer */}
+                  {/* Per-Video Metadata, Drag Handle & Audio Footer */}
                   <div
-                    className="h-9 px-3 border-t flex items-center justify-between gap-2 text-xs shrink-0"
+                    draggable
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onDragStart={(e) => {
+                      setDraggingAssetId(item.id)
+                      e.dataTransfer.setData('text/plain', String(item.id))
+                      e.dataTransfer.effectAllowed = 'move'
+                    }}
+                    onDragEnd={() => {
+                      setDraggingAssetId(null)
+                      setDragOverAssetId(null)
+                    }}
+                    className="h-9 px-2.5 border-t flex items-center justify-between gap-2 text-xs shrink-0 cursor-grab active:cursor-grabbing"
                     style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                    title="按住拖拽此栏可自由调整对比顺序"
                   >
-                    <span
-                      className="truncate font-medium"
-                      style={{ color: 'var(--text-primary)' }}
-                      title={item.fileName}
-                    >
-                      {item.fileName}
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <GripVertical className="w-3.5 h-3.5 shrink-0 opacity-60" style={{ color: 'var(--text-muted)' }} />
+                      <span
+                        className="px-1.5 py-0.2 rounded text-[0.65rem] font-mono font-semibold shrink-0"
+                        style={{ backgroundColor: 'var(--bg-active)', color: 'var(--accent)' }}
+                      >
+                        {idx + 1}
+                      </span>
+                      <span
+                        className="truncate font-medium"
+                        style={{ color: 'var(--text-primary)' }}
+                        title={item.fileName}
+                      >
+                        {item.fileName}
+                      </span>
+                    </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {!syncView && Math.abs(cellView.scale - 1) > 0.01 && (
                         <span className="font-mono tabular-nums" style={{ color: 'var(--accent)' }}>

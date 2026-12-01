@@ -18,6 +18,7 @@ import {
   Film,
   Folder,
   FolderOpen,
+  FolderSync,
   FolderTree,
   HardDrive,
   Heart,
@@ -36,6 +37,7 @@ import {
 } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { GROUP_COLORS } from '../utils/mediaUrl'
+import { StructuredGroupInfoTooltip } from './StructuredGroupInfoTooltip'
 import type { GroupNode, SourceRoot } from '@shared/types'
 import type { MediaType } from '@shared/mediaTypes'
 
@@ -77,6 +79,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     removeExtensions,
     clearExtensions,
     includeOtherFiles,
+    syncStructuredGroupsToDisk,
     updateSettings,
     groupId,
     setGroupId,
@@ -94,6 +97,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     openSettings,
     openDuplicates,
     requestRemoveSource,
+    showStructuredGroupNoticeIfNeeded,
     refreshAll,
     showToast,
     confirm
@@ -109,6 +113,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       removeExtensions: s.removeExtensions,
       clearExtensions: s.clearExtensions,
       includeOtherFiles: s.settings.includeOtherFiles,
+      syncStructuredGroupsToDisk: s.settings.syncStructuredGroupsToDisk,
       updateSettings: s.updateSettings,
       groupId: s.groupId,
       setGroupId: s.setGroupId,
@@ -126,6 +131,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       openSettings: s.openSettings,
       openDuplicates: s.openDuplicates,
       requestRemoveSource: s.requestRemoveSource,
+      showStructuredGroupNoticeIfNeeded: s.showStructuredGroupNoticeIfNeeded,
       refreshAll: s.refreshAll,
       showToast: s.showToast,
       confirm: s.confirm
@@ -299,13 +305,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     }
   }
 
+  const extractIpcError = (err: unknown, fallback: string): string => {
+    if (err instanceof Error) {
+      return err.message.replace(/^Error invoking remote method '[^']+': Error:\s*/, '') || fallback
+    }
+    return String(err || fallback)
+  }
+
   const handleConvertSourceToGroups = async (src: SourceRoot) => {
     setSourceContextMenu(null)
+    await showStructuredGroupNoticeIfNeeded()
     const ok = await confirm({
       title: `转换为自定义分组结构`,
       message: `确定将索引目录「${src.alias}」的所有文件夹层级转换为自定义分组结构吗？`,
       detail:
-        '将以该目录作为一级主分组，所有子文件夹按原有目录结构自动生成二级、三级……N 级子分组，并将对应素材自动归入各自所属分组（绝不会移动或修改硬盘原文件；已存在的同名分组会自动复用）。',
+        '将以该目录作为一级主分组，所有子文件夹按原有目录结构自动生成二级、三级……N 级子分组，并将对应素材自动归入各自所属分组（转换过程绝不会移动或修改硬盘原文件；已存在的同名分组会自动复用）。',
       confirmText: '立即转换',
       variant: 'info'
     })
@@ -343,40 +357,55 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
   const handleSaveGroupModal = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!groupModal || !groupModal.name.trim()) return
-    if (groupModal.mode === 'create') {
-      await window.api.groups.create({
-        name: groupModal.name.trim(),
-        parentId: groupModal.parentId,
-        color: groupModal.color
-      })
-      if (groupModal.parentId != null) {
-        setExpandedGroups((prev) => new Set(prev).add(groupModal.parentId!))
+    try {
+      if (groupModal.mode === 'create') {
+        await window.api.groups.create({
+          name: groupModal.name.trim(),
+          parentId: groupModal.parentId,
+          color: groupModal.color
+        })
+        if (groupModal.parentId != null) {
+          setExpandedGroups((prev) => new Set(prev).add(groupModal.parentId!))
+        }
+        showToast(`已创建分组「${groupModal.name.trim()}」`, 'success')
+      } else if (groupModal.groupId != null) {
+        await window.api.groups.update(groupModal.groupId, {
+          name: groupModal.name.trim(),
+          color: groupModal.color
+        })
+        showToast(`已更新分组「${groupModal.name.trim()}」`, 'success')
       }
-      showToast(`已创建分组「${groupModal.name.trim()}」`, 'success')
-    } else if (groupModal.groupId != null) {
-      await window.api.groups.update(groupModal.groupId, {
-        name: groupModal.name.trim(),
-        color: groupModal.color
-      })
-      showToast(`已更新分组「${groupModal.name.trim()}」`, 'success')
+      setGroupModal(null)
+      await refreshAll()
+    } catch (err) {
+      showToast(extractIpcError(err, '保存分组失败'), 'error')
     }
-    setGroupModal(null)
-    await refreshAll()
   }
 
   const handleDeleteGroup = async (node: GroupNode) => {
+    const willTrashLocalDir = Boolean(
+      syncStructuredGroupsToDisk && node.sourceRootId != null && node.linkedDirPath && node.parentId != null
+    )
     const ok = await confirm({
       title: `删除分组「${node.name}」`,
-      message: '确定要删除这个自定义分组吗？',
-      detail: '仅删除分组及其子分组标签，绝不会删除硬盘上的任何原始素材文件。',
-      confirmText: '确认删除',
+      message: willTrashLocalDir
+        ? `确定删除结构化子分组「${node.name}」并将其对应的本地文件夹移至系统回收站吗？`
+        : '确定要删除这个自定义分组吗？',
+      detail: willTrashLocalDir
+        ? `当前已开启「结构化分组同步到本地文件夹」，删除该子分组会同步将本地目录「${node.linkedDirPath}」及其中的文件安全移至 Windows 回收站（可从系统回收站还原）。`
+        : '仅删除分组及其子分组标签，绝不会删除硬盘上的任何原始素材文件。',
+      confirmText: willTrashLocalDir ? '确认删除并移至回收站' : '确认删除',
       variant: 'danger'
     })
     if (!ok) return
-    await window.api.groups.delete(node.id)
-    if (groupId === node.id) setGroupId(null)
-    showToast(`已删除分组「${node.name}」`)
-    await refreshAll()
+    try {
+      await window.api.groups.delete(node.id)
+      if (groupId === node.id) setGroupId(null)
+      showToast(willTrashLocalDir ? `已删除「${node.name}」并将对应本地文件夹移至回收站` : `已删除分组「${node.name}」`)
+      await refreshAll()
+    } catch (err) {
+      showToast(extractIpcError(err, '删除分组失败'), 'error')
+    }
   }
 
   const isGroupDescendant = (sourceId: number, candidateId: number): boolean => {
@@ -468,20 +497,24 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       if (movedGroupId === targetGroup.id || isGroupDescendant(movedGroupId, targetGroup.id)) return
       const pos = indicator && indicator.targetId === targetGroup.id ? indicator.pos : 'inside'
 
-      if (pos === 'inside') {
-        const existingChildren = targetGroup.children.map((c) => c.id).filter((id) => id !== movedGroupId)
-        await window.api.groups.reorder(movedGroupId, targetGroup.id, [...existingChildren, movedGroupId])
-        setExpandedGroups((prev) => new Set(prev).add(targetGroup.id))
-        showToast(`已将分组移入「${targetGroup.name}」`, 'success')
-      } else {
-        const targetParentId = targetGroup.parentId
-        const siblings = getSiblingIdsByParent(targetParentId).filter((id) => id !== movedGroupId)
-        const targetIdx = siblings.indexOf(targetGroup.id)
-        const insertIdx = targetIdx === -1 ? siblings.length : pos === 'before' ? targetIdx : targetIdx + 1
-        siblings.splice(insertIdx, 0, movedGroupId)
-        await window.api.groups.reorder(movedGroupId, targetParentId, siblings)
+      try {
+        if (pos === 'inside') {
+          const existingChildren = targetGroup.children.map((c) => c.id).filter((id) => id !== movedGroupId)
+          await window.api.groups.reorder(movedGroupId, targetGroup.id, [...existingChildren, movedGroupId])
+          setExpandedGroups((prev) => new Set(prev).add(targetGroup.id))
+          showToast(`已将分组移入「${targetGroup.name}」`, 'success')
+        } else {
+          const targetParentId = targetGroup.parentId
+          const siblings = getSiblingIdsByParent(targetParentId).filter((id) => id !== movedGroupId)
+          const targetIdx = siblings.indexOf(targetGroup.id)
+          const insertIdx = targetIdx === -1 ? siblings.length : pos === 'before' ? targetIdx : targetIdx + 1
+          siblings.splice(insertIdx, 0, movedGroupId)
+          await window.api.groups.reorder(movedGroupId, targetParentId, siblings)
+        }
+        await refreshAll()
+      } catch (err) {
+        showToast(extractIpcError(err, '调整分组层级失败'), 'error')
       }
-      await refreshAll()
       return
     }
 
@@ -503,9 +536,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       setInternalDragAssetIds([])
     }
     if (assetIds.length > 0) {
-      await window.api.groups.assignAssets(assetIds, [targetGroup.id])
-      showToast(`已将 ${assetIds.length} 项加入「${targetGroup.name}」`, 'success')
-      await refreshAll()
+      try {
+        await window.api.groups.assignAssets(assetIds, [targetGroup.id])
+        showToast(`已将 ${assetIds.length} 项加入「${targetGroup.name}」`, 'success')
+        await refreshAll()
+      } catch (err) {
+        showToast(extractIpcError(err, '加入分组失败'), 'error')
+      }
     }
   }
 
@@ -638,6 +675,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
             {renderHighlightedName(node.name)}
           </span>
 
+          {syncStructuredGroupsToDisk && node.linkedDirPath && (
+            <span
+              className="group-hover:hidden shrink-0"
+              style={{ color: 'var(--accent)', opacity: 0.78 }}
+              title={`结构化本地同步目录：${node.linkedDirPath}`}
+            >
+              <FolderSync className="w-3 h-3" />
+            </span>
+          )}
+
           {renderGroupRowActions(node)}
 
           <span
@@ -764,6 +811,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
           <span className="flex-1 truncate text-sm font-semibold tracking-tight">
             {renderHighlightedName(node.name)}
           </span>
+
+          {syncStructuredGroupsToDisk && node.linkedDirPath && (
+            <span
+              className="group-hover:hidden shrink-0"
+              style={{ color: 'var(--accent)', opacity: 0.85 }}
+              title={`结构化本地同步目录：${node.linkedDirPath}`}
+            >
+              <FolderSync className="w-3.5 h-3.5" />
+            </span>
+          )}
 
           {renderGroupRowActions(node)}
 
@@ -1178,10 +1235,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
             }}
             title={draggingGroupId != null ? '拖到此处可提升为一级主分组' : undefined}
           >
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <span className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
                 自定义分组
               </span>
+              <StructuredGroupInfoTooltip />
               {totalGroupCount > 0 && (
                 <span
                   className="text-[0.68rem] tabular-nums px-1.5 py-0.2 rounded-full"

@@ -41,6 +41,7 @@ import { useLibraryStore } from '../store/useLibraryStore'
 import { FONT_PRESETS, FONT_SIZE_PRESETS } from '../utils/fonts'
 import { formatDateTime, formatFileSize } from '@shared/mediaTypes'
 import { AppLogo } from './AppLogo'
+import { StructuredGroupInfoTooltip } from './StructuredGroupInfoTooltip'
 import type {
   BackdropStyle,
   CacheStats,
@@ -81,6 +82,7 @@ export const SettingsModal: React.FC = () => {
     updateState,
     setUpdateState,
     requestRemoveSource,
+    showStructuredGroupNoticeIfNeeded,
     refreshAll,
     showToast,
     confirm
@@ -96,6 +98,7 @@ export const SettingsModal: React.FC = () => {
       updateState: s.updateState,
       setUpdateState: s.setUpdateState,
       requestRemoveSource: s.requestRemoveSource,
+      showStructuredGroupNoticeIfNeeded: s.showStructuredGroupNoticeIfNeeded,
       refreshAll: s.refreshAll,
       showToast: s.showToast,
       confirm: s.confirm
@@ -114,7 +117,7 @@ export const SettingsModal: React.FC = () => {
   const [movingClipboard, setMovingClipboard] = useState(false)
   const [shortcutError, setShortcutError] = useState<string | null>(null)
 
-  const displayVersion = appInfo?.version || updateState?.currentVersion || '0.7.0'
+  const displayVersion = appInfo?.version || updateState?.currentVersion || '0.8.0'
   const installTypeLabel =
     (appInfo?.installType || updateState?.installType) === 'installer'
       ? '安装版'
@@ -438,38 +441,42 @@ export const SettingsModal: React.FC = () => {
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const ok = await confirm({
-                                  title: '转换为自定义分组结构',
-                                  message: `确定将「${src.alias}」的文件夹层级转换为自定义分组结构吗？`,
-                                  detail:
-                                    '将以该目录作为一级主分组，所有子文件夹按原层级自动生成多级子分组并自动归类素材（不改动硬盘原文件，同名分组自动复用）。',
-                                  confirmText: '立即转换',
-                                  variant: 'info'
-                                })
-                                if (!ok) return
-                                const res = await window.api.sources.convertToGroups(src.id)
-                                if (res.ok) {
-                                  await refreshAll()
-                                  showToast(
-                                    res.createdGroups === 0 && res.assignedAssets === 0
-                                      ? `「${res.rootGroupName}」的分组结构已是最新状态`
-                                      : `已转换「${res.rootGroupName}」：新建 ${res.createdGroups} 个分组，归类 ${res.assignedAssets} 个素材`,
-                                    'success'
-                                  )
-                                } else {
-                                  showToast(res.error || '转换失败', 'error')
-                                }
-                              }}
-                              className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
-                              style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
-                              title="按文件夹层级一键生成自定义多级分组"
-                            >
-                              <FolderTree className="w-3.5 h-3.5" />
-                              生成分组
-                            </button>
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await showStructuredGroupNoticeIfNeeded()
+                                  const ok = await confirm({
+                                    title: '转换为自定义分组结构',
+                                    message: `确定将「${src.alias}」的文件夹层级转换为自定义分组结构吗？`,
+                                    detail:
+                                      '将以该目录作为一级主分组，所有子文件夹按原层级自动生成多级子分组并自动归类素材（不改动硬盘原文件，同名分组自动复用）。',
+                                    confirmText: '立即转换',
+                                    variant: 'info'
+                                  })
+                                  if (!ok) return
+                                  const res = await window.api.sources.convertToGroups(src.id)
+                                  if (res.ok) {
+                                    await refreshAll()
+                                    showToast(
+                                      res.createdGroups === 0 && res.assignedAssets === 0
+                                        ? `「${res.rootGroupName}」的分组结构已是最新状态`
+                                        : `已转换「${res.rootGroupName}」：新建 ${res.createdGroups} 个分组，归类 ${res.assignedAssets} 个素材`,
+                                      'success'
+                                    )
+                                  } else {
+                                    showToast(res.error || '转换失败', 'error')
+                                  }
+                                }}
+                                className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                                style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+                                title="按文件夹层级一键生成自定义多级分组"
+                              >
+                                <FolderTree className="w-3.5 h-3.5" />
+                                生成分组
+                              </button>
+                              <StructuredGroupInfoTooltip />
+                            </div>
                             <button
                               type="button"
                               onClick={() => {
@@ -508,8 +515,9 @@ export const SettingsModal: React.FC = () => {
                               type="checkbox"
                               checked={src.watchEnabled}
                               onChange={async (e) => {
-                                await window.api.sources.update(src.id, { watchEnabled: e.target.checked })
-                                showToast(e.target.checked ? '已开启实时文件监听' : '已关闭实时文件监听')
+                                const nextEnabled = e.target.checked
+                                await window.api.sources.update(src.id, { watchEnabled: nextEnabled })
+                                showToast(nextEnabled ? '已开启实时文件监听' : '已关闭实时文件监听')
                                 await refreshAll()
                               }}
                               className="accent-[var(--accent-solid)] w-4 h-4 cursor-pointer"
@@ -612,6 +620,43 @@ export const SettingsModal: React.FC = () => {
                       checked={settings.autoScanOnStartup}
                       onChange={(e) => updateSettings({ autoScanOnStartup: e.target.checked })}
                       className="accent-[var(--accent-solid)] w-4 h-4 cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  <label
+                    className="flex items-start justify-between gap-3 text-sm cursor-pointer pt-3 border-t"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--text-primary)' }}>
+                        <span>结构化分组变更同步到本地文件夹</span>
+                        {settings.syncStructuredGroupsToDisk && (
+                          <span
+                            className="text-[0.68rem] px-1.5 py-0.2 rounded-full font-medium"
+                            style={{ backgroundColor: 'rgba(245, 158, 11, 0.16)', color: 'var(--warning)' }}
+                          >
+                            已开启本地同步
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        仅对通过「转换为自定义分组结构 / 生成分组」创建的结构化分组生效。开启后，在软件内新建子分组、重命名、拖拽调整层级或将同盘素材拖入该分组时，将同步修改本地硬盘上的文件夹与文件位置；删除子分组会将对应子文件夹移至 Windows 回收站（挂载根目录本体与普通手动创建的自定义分组永不受影响）。
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.syncStructuredGroupsToDisk)}
+                      onChange={async (e) => {
+                        const checked = e.target.checked
+                        await updateSettings({ syncStructuredGroupsToDisk: checked })
+                        showToast(
+                          checked
+                            ? '已开启：结构化自定义分组的改动将同步到本地文件夹'
+                            : '已关闭：自定义分组仅保存在索引库，不改动本地文件夹',
+                          checked ? 'info' : 'success'
+                        )
+                      }}
+                      className="accent-[var(--accent-solid)] w-4 h-4 mt-1 cursor-pointer shrink-0"
                     />
                   </label>
                 </div>
@@ -1095,9 +1140,10 @@ export const SettingsModal: React.FC = () => {
                       type="checkbox"
                       checked={settings.closeToTray !== false}
                       onChange={async (e) => {
-                        await updateSettings({ closeToTray: e.target.checked })
+                        const checked = e.target.checked
+                        await updateSettings({ closeToTray: checked })
                         showToast(
-                          e.target.checked
+                          checked
                             ? '已开启关闭时隐藏至系统托盘（后台运行）'
                             : '已切换为关闭窗口时直接退出软件',
                           'success'
@@ -1133,9 +1179,10 @@ export const SettingsModal: React.FC = () => {
                       type="checkbox"
                       checked={settings.autoLaunch !== false}
                       onChange={async (e) => {
-                        await updateSettings({ autoLaunch: e.target.checked })
+                        const checked = e.target.checked
+                        await updateSettings({ autoLaunch: checked })
                         showToast(
-                          e.target.checked
+                          checked
                             ? appInfo && !appInfo.isPackaged
                               ? '已保存开启开机自启（正式打包安装后自动生效）'
                               : '已开启开机自动启动'
@@ -1164,9 +1211,10 @@ export const SettingsModal: React.FC = () => {
                       type="checkbox"
                       checked={settings.videoHoverPreview !== false}
                       onChange={async (e) => {
-                        await updateSettings({ videoHoverPreview: e.target.checked })
+                        const checked = e.target.checked
+                        await updateSettings({ videoHoverPreview: checked })
                         showToast(
-                          e.target.checked ? '已开启视频卡片悬停预览' : '已关闭视频卡片悬停预览',
+                          checked ? '已开启视频卡片悬停预览' : '已关闭视频卡片悬停预览',
                           'success'
                         )
                       }}

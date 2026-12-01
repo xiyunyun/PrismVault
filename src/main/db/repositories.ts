@@ -54,6 +54,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCheckUpdates: true,
   updateMirrorUrl: '',
   deleteThumbsOnRemoveSource: true,
+  syncStructuredGroupsToDisk: false,
+  structuredGroupSyncNoticeSeen: false,
   lastSeenVersion: ''
 }
 
@@ -318,7 +320,10 @@ export function convertSourceRootToGroups(rootId: number): ConvertSourceToGroups
 
   const now = Date.now()
   const insertGroupStmt = db.prepare(
-    'INSERT INTO groups (parent_id, name, color, sort_order, created_at) VALUES (?, ?, ?, 0, ?)'
+    'INSERT INTO groups (parent_id, name, color, sort_order, created_at, source_root_id, linked_dir_path) VALUES (?, ?, ?, 0, ?, ?, ?)'
+  )
+  const bindExistingLinkStmt = db.prepare(
+    'UPDATE groups SET source_root_id = ?, linked_dir_path = ? WHERE id = ?'
   )
   const assignStmt = db.prepare('INSERT OR IGNORE INTO asset_groups (asset_id, group_id, created_at) VALUES (?, ?, ?)')
 
@@ -328,7 +333,7 @@ export function convertSourceRootToGroups(rootId: number): ConvertSourceToGroups
   let colorIdx = 0
   const touchedGroupIds = new Set<number>()
 
-  const ensureGroupInTx = (parentId: number | null, name: string): number => {
+  const ensureGroupInTx = (parentId: number | null, name: string, linkedDirPath: string): number => {
     const cleanName = name.trim() || '未命名文件夹'
     const key = makeKey(parentId, cleanName)
     const hit = groupKeyMap.get(key)
@@ -336,11 +341,13 @@ export function convertSourceRootToGroups(rootId: number): ConvertSourceToGroups
       if (!touchedGroupIds.has(hit)) {
         touchedGroupIds.add(hit)
         reusedGroups++
+        // Bind structured folder link if reusing a group generated from this source directory
+        bindExistingLinkStmt.run(rootId, linkedDirPath, hit)
       }
       return hit
     }
     const color = AUTO_GROUP_PALETTE[colorIdx++ % AUTO_GROUP_PALETTE.length]
-    const res = insertGroupStmt.run(parentId, cleanName, color, now)
+    const res = insertGroupStmt.run(parentId, cleanName, color, now, rootId, linkedDirPath)
     const newId = Number(res.lastInsertRowid)
     groupKeyMap.set(key, newId)
     touchedGroupIds.add(newId)
@@ -352,7 +359,7 @@ export function convertSourceRootToGroups(rootId: number): ConvertSourceToGroups
 
   db.exec('BEGIN')
   try {
-    rootGroupId = ensureGroupInTx(null, rootGroupName)
+    rootGroupId = ensureGroupInTx(null, rootGroupName, resolvedRoot)
 
     for (const asset of assets) {
       const fileDir = path.dirname(path.resolve(asset.file_path))
@@ -361,8 +368,10 @@ export function convertSourceRootToGroups(rootId: number): ConvertSourceToGroups
       let targetGroupId = rootGroupId
       if (relDir && relDir !== '.' && !relDir.startsWith('..') && !path.isAbsolute(relDir)) {
         const segments = relDir.split(/[\\/]+/).filter((s) => s.length > 0 && s !== '.')
+        let currentDir = resolvedRoot
         for (const seg of segments) {
-          targetGroupId = ensureGroupInTx(targetGroupId, seg)
+          currentDir = path.join(currentDir, seg)
+          targetGroupId = ensureGroupInTx(targetGroupId, seg, currentDir)
         }
       }
 
@@ -397,6 +406,8 @@ interface GroupRow {
   color: string
   sort_order: number
   created_at: number
+  source_root_id?: number | null
+  linked_dir_path?: string | null
   asset_count?: number
 }
 
@@ -408,8 +419,16 @@ function mapGroupRow(row: GroupRow): GroupFlat {
     color: row.color,
     sortOrder: Number(row.sort_order),
     createdAt: Number(row.created_at),
-    assetCount: Number(row.asset_count ?? 0)
+    assetCount: Number(row.asset_count ?? 0),
+    sourceRootId: row.source_root_id != null ? Number(row.source_root_id) : null,
+    linkedDirPath: row.linked_dir_path ?? null
   }
+}
+
+export function getGroupById(id: number): GroupFlat | null {
+  const db = getDb()
+  const row = db.prepare('SELECT * FROM groups WHERE id = ?').get(id) as unknown as GroupRow | undefined
+  return row ? mapGroupRow(row) : null
 }
 
 export function listGroupsFlat(): GroupFlat[] {
@@ -520,17 +539,154 @@ export function getDescendantGroupIds(groupId: number): number[] {
   return result
 }
 
-export function createGroup(data: { name: string; parentId?: number | null; color?: string }): GroupFlat {
+export function createGroup(data: {
+  name: string
+  parentId?: number | null
+  color?: string
+  sourceRootId?: number | null
+  linkedDirPath?: string | null
+}): GroupFlat {
   const db = getDb()
   const now = Date.now()
   const parentId = data.parentId ?? null
   const color = data.color || '#6366f1'
+  const sourceRootId = data.sourceRootId ?? null
+  const linkedDirPath = data.linkedDirPath ?? null
   const res = db
-    .prepare('INSERT INTO groups (parent_id, name, color, sort_order, created_at) VALUES (?, ?, ?, 0, ?)')
-    .run(parentId, data.name.trim(), color, now)
+    .prepare(
+      'INSERT INTO groups (parent_id, name, color, sort_order, created_at, source_root_id, linked_dir_path) VALUES (?, ?, ?, 0, ?, ?, ?)'
+    )
+    .run(parentId, data.name.trim(), color, now, sourceRootId, linkedDirPath)
   const id = Number(res.lastInsertRowid)
   const row = db.prepare('SELECT * FROM groups WHERE id = ?').get(id) as unknown as GroupRow
   return mapGroupRow({ ...row, asset_count: 0 })
+}
+
+export function detachGroupLinksForSubtree(groupId: number): void {
+  const db = getDb()
+  const ids = getDescendantGroupIds(groupId)
+  if (ids.length === 0) return
+  db.exec('BEGIN')
+  try {
+    for (const idChunk of chunkArray(ids, 900)) {
+      const placeholders = idChunk.map(() => '?').join(',')
+      db.prepare(`UPDATE groups SET source_root_id = NULL, linked_dir_path = NULL WHERE id IN (${placeholders})`).run(
+        ...idChunk
+      )
+    }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
+export function rewritePathsAfterDirMove(oldDir: string, newDir: string, newRootId?: number): void {
+  const db = getDb()
+  const resolvedOld = path.resolve(oldDir)
+  const resolvedNew = path.resolve(newDir)
+  const oldLower = resolvedOld.toLowerCase()
+  const oldPrefixLower = oldLower.endsWith(path.sep) ? oldLower : oldLower + path.sep
+
+  const groupRows = db
+    .prepare('SELECT id, linked_dir_path FROM groups WHERE linked_dir_path IS NOT NULL')
+    .all() as Array<{ id: number; linked_dir_path: string }>
+
+  const assetRows = db.prepare('SELECT id, file_path FROM assets').all() as Array<{ id: number; file_path: string }>
+
+  db.exec('BEGIN')
+  try {
+    const updateGroupWithRoot = db.prepare('UPDATE groups SET linked_dir_path = ?, source_root_id = ? WHERE id = ?')
+    const updateGroupPathOnly = db.prepare('UPDATE groups SET linked_dir_path = ? WHERE id = ?')
+
+    for (const g of groupRows) {
+      const norm = path.resolve(g.linked_dir_path)
+      const normLower = norm.toLowerCase()
+      let nextPath: string | null = null
+      if (normLower === oldLower) {
+        nextPath = resolvedNew
+      } else if (normLower.startsWith(oldPrefixLower)) {
+        nextPath = path.join(resolvedNew, norm.slice(resolvedOld.length))
+      }
+      if (nextPath) {
+        if (newRootId !== undefined) {
+          updateGroupWithRoot.run(nextPath, newRootId, Number(g.id))
+        } else {
+          updateGroupPathOnly.run(nextPath, Number(g.id))
+        }
+      }
+    }
+
+    const updateAssetWithRoot = db.prepare('UPDATE assets SET file_path = ?, root_id = ? WHERE id = ?')
+    const updateAssetPathOnly = db.prepare('UPDATE assets SET file_path = ? WHERE id = ?')
+
+    for (const a of assetRows) {
+      const norm = path.resolve(a.file_path)
+      const normLower = norm.toLowerCase()
+      if (normLower.startsWith(oldPrefixLower)) {
+        const nextPath = path.join(resolvedNew, norm.slice(resolvedOld.length))
+        if (newRootId !== undefined) {
+          updateAssetWithRoot.run(nextPath, newRootId, Number(a.id))
+        } else {
+          updateAssetPathOnly.run(nextPath, Number(a.id))
+        }
+      }
+    }
+
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
+export function rewriteAssetPathAfterMove(
+  assetId: number,
+  newFilePath: string,
+  newFileName: string,
+  newRootId: number,
+  targetStructuredGroupId: number
+): void {
+  const db = getDb()
+  const now = Date.now()
+  db.exec('BEGIN')
+  try {
+    db.prepare('UPDATE assets SET file_path = ?, file_name = ?, root_id = ? WHERE id = ?').run(
+      path.resolve(newFilePath),
+      newFileName,
+      newRootId,
+      assetId
+    )
+    // Remove only old structured-folder group bindings; keep user's normal virtual custom groups intact
+    db.prepare(
+      `DELETE FROM asset_groups
+       WHERE asset_id = ?
+         AND group_id IN (SELECT id FROM groups WHERE linked_dir_path IS NOT NULL)`
+    ).run(assetId)
+    db.prepare('INSERT OR IGNORE INTO asset_groups (asset_id, group_id, created_at) VALUES (?, ?, ?)').run(
+      assetId,
+      targetStructuredGroupId,
+      now
+    )
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
+export function getAssetIdsUnderDir(dirPath: string): number[] {
+  const db = getDb()
+  const resolvedDir = path.resolve(dirPath).toLowerCase()
+  const prefix = resolvedDir.endsWith(path.sep) ? resolvedDir : resolvedDir + path.sep
+  const rows = db.prepare('SELECT id, file_path FROM assets').all() as Array<{ id: number; file_path: string }>
+  const matched: number[] = []
+  for (const r of rows) {
+    if (path.resolve(r.file_path).toLowerCase().startsWith(prefix)) {
+      matched.push(Number(r.id))
+    }
+  }
+  return matched
 }
 
 export function updateGroup(

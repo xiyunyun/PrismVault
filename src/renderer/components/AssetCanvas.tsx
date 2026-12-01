@@ -536,10 +536,18 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
   }
 
   const handleAssignToGroup = async (targetIds: number[], group: GroupNode) => {
-    await window.api.groups.assignAssets(targetIds, [group.id])
-    showToast(`已将 ${targetIds.length} 项加入「${group.name}」`, 'success')
-    setContextMenu(null)
-    await refreshAll()
+    try {
+      await window.api.groups.assignAssets(targetIds, [group.id])
+      showToast(`已将 ${targetIds.length} 项加入「${group.name}」`, 'success')
+      setContextMenu(null)
+      await refreshAll()
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message.replace(/^Error invoking remote method '[^']+': Error:\s*/, '')
+          : String(err)
+      showToast(msg || '加入分组失败', 'error')
+    }
   }
 
   const handleSubmitQuickCreateGroup = async (e: React.FormEvent) => {
@@ -565,8 +573,12 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       }
       setQuickCreateGroup(null)
       await refreshAll()
-    } catch {
-      showToast('创建分组失败，请重试', 'error')
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message.replace(/^Error invoking remote method '[^']+': Error:\s*/, '')
+          : String(err)
+      showToast(msg || '创建分组失败，请重试', 'error')
     } finally {
       setCreatingGroup(false)
     }
@@ -617,8 +629,8 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       selectedSet.has(contextMenu.asset.id) && selectedIds.length > 0
         ? selectedIds
         : [contextMenu.asset.id]
-    const idSet = new Set(ids)
-    return assets.filter((a) => idSet.has(a.id))
+    const byId = new Map(assets.map((a) => [a.id, a]))
+    return ids.map((id) => byId.get(id)).filter((a): a is NonNullable<typeof a> => Boolean(a))
   }, [contextMenu, selectedSet, selectedIds, assets])
 
   const notedContextAssets = useMemo(

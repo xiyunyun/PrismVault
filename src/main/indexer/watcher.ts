@@ -7,6 +7,21 @@ import { indexScanner } from './scanner'
 
 class SourceWatcherManager {
   private watchers = new Map<number, FSWatcher>()
+  private suppressedUntil = new Map<number, number>()
+
+  suppressRoot(rootId: number, durationMs = 2200): void {
+    const target = Date.now() + durationMs
+    const prev = this.suppressedUntil.get(rootId) ?? 0
+    this.suppressedUntil.set(rootId, Math.max(prev, target))
+  }
+
+  private isSuppressed(rootId: number): boolean {
+    const until = this.suppressedUntil.get(rootId)
+    if (!until) return false
+    if (Date.now() <= until) return true
+    this.suppressedUntil.delete(rootId)
+    return false
+  }
 
   initAll(): void {
     const roots = listSourceRoots()
@@ -63,12 +78,15 @@ class SourceWatcherManager {
 
     watcher
       .on('add', (filePath) => {
+        if (this.isSuppressed(root.id)) return
         indexScanner.indexSingleFile(root.id, filePath).catch(() => undefined)
       })
       .on('change', (filePath) => {
+        if (this.isSuppressed(root.id)) return
         indexScanner.indexSingleFile(root.id, filePath).catch(() => undefined)
       })
       .on('unlink', (filePath) => {
+        if (this.isSuppressed(root.id)) return
         indexScanner.markFileMissing(filePath)
       })
       .on('error', () => {

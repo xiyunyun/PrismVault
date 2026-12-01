@@ -160,8 +160,8 @@ export const TopToolbar: React.FC = () => {
 
   const comparableTarget = useMemo<{ ids: number[]; type: 'image' | 'video' } | null>(() => {
     if (selectedIds.length < 2 || selectedIds.length > 4) return null
-    const set = new Set(selectedIds)
-    const selected = assets.filter((a) => set.has(a.id))
+    const byId = new Map(assets.map((a) => [a.id, a]))
+    const selected = selectedIds.map((id) => byId.get(id)).filter((a): a is NonNullable<typeof a> => Boolean(a))
     if (selected.length < 2 || selected.length > 4) return null
     if (selected.every((a) => a.mediaType === 'image')) {
       return { ids: selected.map((a) => a.id), type: 'image' }

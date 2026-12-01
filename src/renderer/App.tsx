@@ -11,6 +11,7 @@ import { VideoCompareView } from './components/VideoCompareView'
 import { RightInspector } from './components/RightInspector'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ClipboardSourceRemoveDialog } from './components/ClipboardSourceRemoveDialog'
+import { StructuredGroupNoticeDialog } from './components/StructuredGroupNoticeDialog'
 import { ImportConflictDialog } from './components/ImportConflictDialog'
 import { ImageConvertModal } from './components/ImageConvertModal'
 import { UpdateModal, WhatsNewModal } from './components/UpdateModal'
@@ -321,6 +322,7 @@ const MainWorkspaceApp: React.FC = () => {
       if (
         state.confirmDialog != null ||
         state.clipboardRemoveDialog != null ||
+        state.structuredGroupNoticeDialog != null ||
         state.importConflictDialog != null ||
         state.convertAssetIds.length > 0 ||
         state.updateModalOpen ||
@@ -387,8 +389,10 @@ const MainWorkspaceApp: React.FC = () => {
         state.selectedIds.length >= 2 &&
         state.selectedIds.length <= 4
       ) {
-        const idSet = new Set(state.selectedIds)
-        const selected = state.assets.filter((a) => idSet.has(a.id))
+        const byId = new Map(state.assets.map((a) => [a.id, a]))
+        const selected = state.selectedIds
+          .map((id) => byId.get(id))
+          .filter((a): a is NonNullable<typeof a> => Boolean(a))
         if (selected.length >= 2 && selected.length <= 4) {
           const allImages = selected.every((a) => a.mediaType === 'image')
           const allVideos = selected.every((a) => a.mediaType === 'video')
@@ -616,6 +620,7 @@ const MainWorkspaceApp: React.FC = () => {
       <WhatsNewModal />
       <ConfirmDialog />
       <ClipboardSourceRemoveDialog />
+      <StructuredGroupNoticeDialog />
       <ImportConflictDialog />
       <ImageConvertModal />
 

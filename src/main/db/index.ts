@@ -158,7 +158,9 @@ export function initDatabase(): DatabaseSync {
       name TEXT NOT NULL,
       color TEXT NOT NULL DEFAULT '#6366f1',
       sort_order INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      source_root_id INTEGER REFERENCES source_roots(id) ON DELETE SET NULL,
+      linked_dir_path TEXT
     );
 
     CREATE TABLE IF NOT EXISTS asset_groups (
@@ -277,6 +279,20 @@ export function initDatabase(): DatabaseSync {
     `)
   } catch (err) {
     console.warn('[DB] v0.5.0 column migration warning:', err)
+  }
+
+  // Seamless v0.8.0 column migration: structured group folder binding (source_root_id + linked_dir_path)
+  try {
+    const gCols = db.prepare(`PRAGMA table_info(groups)`).all() as Array<{ name: string }>
+    const gColNames = new Set(gCols.map((c) => c.name))
+    if (!gColNames.has('source_root_id')) {
+      db.exec(`ALTER TABLE groups ADD COLUMN source_root_id INTEGER REFERENCES source_roots(id) ON DELETE SET NULL;`)
+    }
+    if (!gColNames.has('linked_dir_path')) {
+      db.exec(`ALTER TABLE groups ADD COLUMN linked_dir_path TEXT;`)
+    }
+  } catch (err) {
+    console.warn('[DB] v0.8.0 groups column migration warning:', err)
   }
 
   // Apply custom thumbnail cache directory if user configured one

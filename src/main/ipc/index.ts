@@ -17,14 +17,11 @@ import {
   THUMB_SUBDIRS
 } from '../db'
 import {
-  assignAssetsToGroups,
   batchAppendNote,
   batchClearNotes,
   convertSourceRootToGroups,
-  createGroup,
   createSourceRoot,
   deleteAssetsByIds,
-  deleteGroup,
   deleteSourceRoot,
   findDuplicateAssetGroups,
   findOverlappingSourceRoot,
@@ -43,7 +40,6 @@ import {
   mergeDuplicateMetadata,
   queryAssets,
   removeMissingAssets,
-  reorderGroup,
   restoreAllHiddenAssets,
   setAssetsFavorite,
   setAssetsStatus,
@@ -51,7 +47,6 @@ import {
   updateAssetDominantColors,
   updateAssetNote,
   updateAssetThumbAndDims,
-  updateGroup,
   updateSettings,
   updateSourceRoot
 } from '../db/repositories'
@@ -73,6 +68,13 @@ import {
 } from '../indexer/clipboardImport'
 import { inspectEagleLibrary, migrateFromEagle } from '../indexer/eagleMigrator'
 import { convertImageAssets } from '../indexer/imageConverter'
+import {
+  assignAssetsToGroupsWithDiskSync,
+  createGroupWithDiskSync,
+  deleteGroupWithDiskSync,
+  reorderGroupWithDiskSync,
+  updateGroupWithDiskSync
+} from '../indexer/structuredGroupSync'
 import {
   getQuickSearchShortcutStatus,
   hideQuickSearchWindow,
@@ -709,16 +711,16 @@ export function registerIpcHandlers(): void {
   // ===================== Groups =====================
   ipcMain.handle('groups:listTree', () => listGroupTree())
 
-  ipcMain.handle('groups:create', (_e, data: { name: string; parentId?: number | null; color?: string }) => {
-    const created = createGroup(data)
+  ipcMain.handle('groups:create', async (_e, data: { name: string; parentId?: number | null; color?: string }) => {
+    const created = await createGroupWithDiskSync(data)
     broadcast('event:assets-changed')
     return created
   })
 
   ipcMain.handle(
     'groups:update',
-    (_e, id: number, patch: { name?: string; parentId?: number | null; color?: string; sortOrder?: number }) => {
-      const updated = updateGroup(id, patch)
+    async (_e, id: number, patch: { name?: string; parentId?: number | null; color?: string; sortOrder?: number }) => {
+      const updated = await updateGroupWithDiskSync(id, patch)
       broadcast('event:assets-changed')
       return updated
     }
@@ -726,19 +728,19 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'groups:reorder',
-    (_e, id: number, targetParentId: number | null, orderedSiblingIds: number[]) => {
-      reorderGroup(id, targetParentId, orderedSiblingIds)
+    async (_e, id: number, targetParentId: number | null, orderedSiblingIds: number[]) => {
+      await reorderGroupWithDiskSync(id, targetParentId, orderedSiblingIds)
       broadcast('event:assets-changed')
     }
   )
 
-  ipcMain.handle('groups:delete', (_e, id: number) => {
-    deleteGroup(id)
+  ipcMain.handle('groups:delete', async (_e, id: number) => {
+    await deleteGroupWithDiskSync(id, cleanupThumbsForAssetIds)
     broadcast('event:assets-changed')
   })
 
-  ipcMain.handle('groups:assignAssets', (_e, assetIds: number[], groupIds: number[]) => {
-    assignAssetsToGroups(assetIds, groupIds)
+  ipcMain.handle('groups:assignAssets', async (_e, assetIds: number[], groupIds: number[]) => {
+    await assignAssetsToGroupsWithDiskSync(assetIds, groupIds)
     broadcast('event:assets-changed')
   })
 
