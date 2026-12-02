@@ -438,16 +438,16 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
             {isMissing && (
               <span
                 className="px-2 h-6 rounded-md bg-amber-600/95 text-white text-xs font-medium flex items-center gap-1 shadow"
-                title="文件已离线或路径变更"
+                title="文件已离线或路径已变更"
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
-                离线
+                离线/失效
               </span>
             )}
             {isHidden && (
               <span
                 className="px-2 h-6 rounded-md bg-neutral-700/90 text-white text-xs font-medium flex items-center gap-1 shadow"
-                title="已从主库隐藏（原文件保留）"
+                title="已从素材库隐藏（原文件保留）"
               >
                 <EyeOff className="w-3.5 h-3.5" />
                 已隐藏

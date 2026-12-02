@@ -492,7 +492,7 @@ export const VideoCompareView: React.FC = () => {
             <span>返回列表</span>
           </button>
           <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-            多路视频对比（{items.length} 路）
+            多视频对比（{items.length} 个）
           </span>
         </div>
 
@@ -599,7 +599,7 @@ export const VideoCompareView: React.FC = () => {
                 borderColor: syncPlayback ? 'var(--accent)' : 'var(--border-subtle)',
                 color: syncPlayback ? 'var(--accent)' : 'var(--text-secondary)'
               }}
-              title={syncPlayback ? '已开启同步播放（点击切换为各路独立播放控制）' : '已切换为独立播放（每路显示各自进度条）'}
+              title={syncPlayback ? '已开启同步播放（点击切换为各视频独立播放）' : '已切换为独立播放（每个视频独立进度条）'}
             >
               {syncPlayback ? <Link2 className="w-3.5 h-3.5" /> : <Link2Off className="w-3.5 h-3.5" />}
               <span>{syncPlayback ? '同步播放' : '独立播放'}</span>
@@ -616,9 +616,9 @@ export const VideoCompareView: React.FC = () => {
                 borderColor: syncView ? 'var(--accent)' : 'var(--border-subtle)',
                 color: syncView ? 'var(--accent)' : 'var(--text-secondary)'
               }}
-              title={syncView ? '已开启同步缩放平移' : '已开启各路独立缩放平移'}
+              title={syncView ? '已开启同步缩放平移' : '已开启各视频独立缩放平移'}
             >
-              <span>{syncView ? '同步视口' : '独立视口'}</span>
+              <span>{syncView ? '同步缩放' : '独立缩放'}</span>
             </button>
           )}
 
@@ -756,7 +756,7 @@ export const VideoCompareView: React.FC = () => {
                   setUnmutedId((prev) => (prev === items[0].id ? null : items[0].id))
                 }}
                 className="p-0.5 rounded hover:bg-white/20 cursor-pointer shrink-0"
-                title={unmutedId === items[0].id ? '点击静音 A 路' : '点击单独播放 A 路声音'}
+                title={unmutedId === items[0].id ? '静音视频 A' : '仅播放视频 A 声音'}
               >
                 {unmutedId === items[0].id ? (
                   <Volume2 className="w-3.5 h-3.5 text-sky-400" />
@@ -780,7 +780,7 @@ export const VideoCompareView: React.FC = () => {
                   setUnmutedId((prev) => (prev === items[1].id ? null : items[1].id))
                 }}
                 className="p-0.5 rounded hover:bg-white/20 cursor-pointer shrink-0"
-                title={unmutedId === items[1].id ? '点击静音 B 路' : '点击单独播放 B 路声音'}
+                title={unmutedId === items[1].id ? '静音视频 B' : '仅播放视频 B 声音'}
               >
                 {unmutedId === items[1].id ? (
                   <Volume2 className="w-3.5 h-3.5 text-sky-400" />
@@ -911,7 +911,7 @@ export const VideoCompareView: React.FC = () => {
                         }}
                         className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
                         style={{ color: isUnmuted ? 'var(--accent)' : 'var(--text-muted)' }}
-                        title={isUnmuted ? '点击静音此路' : '点击单独出声（Solo）'}
+                        title={isUnmuted ? '静音此视频' : '仅播放此视频声音'}
                       >
                         {isUnmuted ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
                       </button>
@@ -1003,9 +1003,9 @@ export const VideoCompareView: React.FC = () => {
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)'
               }}
-              title="多路视频时长不同时的对齐方式"
+              title="多个视频时长不同时的对齐方式"
             >
-              {alignMode === 'time' ? '绝对时间对齐' : '按比例对齐'}
+              {alignMode === 'time' ? '按时间对齐' : '按进度对齐'}
             </button>
           )}
 

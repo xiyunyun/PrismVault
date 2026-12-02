@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   AlertCircle,
+  ArrowRightLeft,
   ArrowUpCircle,
   CheckCircle2,
   ClipboardPaste,
@@ -14,6 +15,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  FolderSync,
   FolderTree,
   Github,
   Globe,
@@ -47,11 +49,13 @@ import type {
   CacheStats,
   ClipboardRemoveAction,
   ClipboardStats,
+  CustomGroupCreationMode,
   EagleInspectResult,
   EagleMigrationProgress,
   FfmpegStatus,
   GridAspectRatio,
-  GridFitMode
+  GridFitMode,
+  GroupDragDropPolicy
 } from '@shared/types'
 
 const OPEN_SOURCE_DEPS = [
@@ -252,7 +256,7 @@ export const SettingsModal: React.FC = () => {
       const ok = await confirm({
         title: `安装 PrismVault v${updateState.release?.version || ''}`,
         message: '将关闭当前 PrismVault 并启动新版安装向导，是否立即继续？',
-        detail: '你的所有索引源配置、自定义分组、Markdown 备注与原始素材文件均保存在独立位置，覆盖安装不会丢失任何数据。',
+        detail: '你的文件夹列表、分组、备注与原始素材都保存在独立位置，覆盖安装不会丢失任何数据。',
         confirmText: '立即退出并安装',
         variant: 'info'
       })
@@ -298,10 +302,10 @@ export const SettingsModal: React.FC = () => {
           style={{ backgroundColor: 'var(--bg-sidebar)', borderColor: 'var(--border-subtle)' }}
         >
           <div className="px-3 py-2 text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-            系统设置
+            设置
           </div>
           {[
-            { id: 'sources' as const, label: '索引目录源', icon: HardDrive },
+            { id: 'sources' as const, label: '文件夹与分组', icon: HardDrive },
             { id: 'media' as const, label: '媒体与缓存', icon: Database },
             { id: 'controls' as const, label: '操作与交互', icon: Mouse },
             { id: 'appearance' as const, label: '外观与字体', icon: Palette },
@@ -348,10 +352,10 @@ export const SettingsModal: React.FC = () => {
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             <h3 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-              {tab === 'sources' && '索引目录源管理（跨盘符零复制）'}
-              {tab === 'media' && '媒体解析引擎与存储路径'}
-              {tab === 'controls' && '鼠标交互、导入提醒阈值与操作习惯'}
-              {tab === 'appearance' && '外观主题、字体字号与高 DPI 适配'}
+              {tab === 'sources' && '素材文件夹与分组设置'}
+              {tab === 'media' && '媒体解析与缓存存储'}
+              {tab === 'controls' && '交互方式与日常操作习惯'}
+              {tab === 'appearance' && '外观主题、字体与高分屏适配'}
               {tab === 'about' && '关于 PrismVault · 棱镜匣'}
             </h3>
             <button
@@ -369,7 +373,7 @@ export const SettingsModal: React.FC = () => {
               <>
                 <div className="flex items-center justify-between gap-3">
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    挂载任意盘符下的目录，PrismVault 只会读取并建立索引，绝不会复制或改动你的原文件。
+                    添加电脑任意盘符中的文件夹，PrismVault 仅读取并整理展示，绝不会复制或改动你的原文件。
                   </p>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
@@ -381,10 +385,10 @@ export const SettingsModal: React.FC = () => {
                         borderColor: 'var(--border-subtle)',
                         color: 'var(--text-primary)'
                       }}
-                      title="从 Eagle 资源库 (*.library) 无损迁移原始素材与多级文件夹结构"
+                      title="从 Eagle 素材库 (*.library) 无损导入素材与多级分组"
                     >
                       <FolderInput className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                      <span>从 Eagle 迁移文件</span>
+                      <span>从 Eagle 导入</span>
                     </button>
                     <button
                       type="button"
@@ -392,7 +396,7 @@ export const SettingsModal: React.FC = () => {
                         try {
                           const added = await window.api.sources.pickAndAdd()
                           if (added) {
-                            showToast(`已挂载「${added.alias}」`, 'success')
+                            showToast(`已添加文件夹「${added.alias}」`, 'success')
                             await refreshAll()
                           }
                         } catch (err) {
@@ -400,14 +404,14 @@ export const SettingsModal: React.FC = () => {
                             err instanceof Error
                               ? err.message.replace(/^Error invoking remote method '[^']+': Error:\s*/, '')
                               : String(err)
-                          showToast(msg || '添加索引目录失败', 'error')
+                          showToast(msg || '添加文件夹失败', 'error')
                         }
                       }}
                       className="h-9 px-3.5 rounded-md text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
                       style={{ backgroundColor: 'var(--accent-solid)' }}
                     >
                       <FolderPlus className="w-4 h-4" />
-                      <span>添加目录</span>
+                      <span>添加文件夹</span>
                     </button>
                   </div>
                 </div>
@@ -417,7 +421,7 @@ export const SettingsModal: React.FC = () => {
                     className="rounded-lg border border-dashed p-8 text-center text-sm"
                     style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
                   >
-                    尚未挂载任何索引目录，点击右上角「添加目录」开始。
+                    尚未添加任何素材文件夹，点击右上角「添加文件夹」开始。
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -436,7 +440,7 @@ export const SettingsModal: React.FC = () => {
                               {src.path}
                             </div>
                             <div className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                              已索引 {src.assetCount} 项 · 上次同步：{formatDateTime(src.lastScannedAt)}
+                              共 {src.assetCount} 项 · 上次扫描：{formatDateTime(src.lastScannedAt)}
                             </div>
                           </div>
 
@@ -447,11 +451,11 @@ export const SettingsModal: React.FC = () => {
                                 onClick={async () => {
                                   await showStructuredGroupNoticeIfNeeded()
                                   const ok = await confirm({
-                                    title: '转换为自定义分组结构',
-                                    message: `确定将「${src.alias}」的文件夹层级转换为自定义分组结构吗？`,
+                                    title: '按目录生成分组',
+                                    message: `确定按「${src.alias}」的文件夹层级自动生成分组吗？`,
                                     detail:
-                                      '将以该目录作为一级主分组，所有子文件夹按原层级自动生成多级子分组并自动归类素材（不改动硬盘原文件，同名分组自动复用）。',
-                                    confirmText: '立即转换',
+                                      '将按原文件夹层级生成对应的多级分组并自动归类素材（不会改动硬盘原文件，已有同名分组会自动复用）。',
+                                    confirmText: '立即生成',
                                     variant: 'info'
                                   })
                                   if (!ok) return
@@ -460,17 +464,17 @@ export const SettingsModal: React.FC = () => {
                                     await refreshAll()
                                     showToast(
                                       res.createdGroups === 0 && res.assignedAssets === 0
-                                        ? `「${res.rootGroupName}」的分组结构已是最新状态`
-                                        : `已转换「${res.rootGroupName}」：新建 ${res.createdGroups} 个分组，归类 ${res.assignedAssets} 个素材`,
+                                        ? `「${res.rootGroupName}」的目录分组已是最新`
+                                        : `已生成「${res.rootGroupName}」分组：新建 ${res.createdGroups} 个分组，归类 ${res.assignedAssets} 个素材`,
                                       'success'
                                     )
                                   } else {
-                                    showToast(res.error || '转换失败', 'error')
+                                    showToast(res.error || '生成分组失败', 'error')
                                   }
                                 }}
                                 className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
                                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
-                                title="按文件夹层级一键生成自定义多级分组"
+                                title="按文件夹层级一键生成多级分组"
                               >
                                 <FolderTree className="w-3.5 h-3.5" />
                                 生成分组
@@ -499,7 +503,7 @@ export const SettingsModal: React.FC = () => {
                               }}
                               className="h-8 w-8 rounded-md border flex items-center justify-center hover:bg-red-500/15 cursor-pointer"
                               style={{ borderColor: 'var(--border-subtle)', color: 'var(--danger)' }}
-                              title={src.isClipboardRoot ? '移除剪贴板导入索引源...' : '移除索引源（不删原文件）'}
+                              title={src.isClipboardRoot ? '移除剪贴板导入目录...' : '移除素材文件夹（不删原文件）'}
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -589,10 +593,10 @@ export const SettingsModal: React.FC = () => {
                   <label className="flex items-center justify-between gap-3 text-sm cursor-pointer">
                     <div>
                       <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                        排除非可识别文件（屏蔽「其他」类型）
+                        隐藏无法识别的文件（屏蔽「其他」类型）
                       </div>
                       <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        开启后，自动屏蔽 .dll、.exe 等无法识别的杂项文件，不显示在仓库中且扫描/导入时跳过（与左侧栏快捷开关同步）
+                        开启后自动隐藏 .dll、.exe 等无法识别的杂项文件，扫描与导入时也会跳过（与左侧栏开关同步）
                       </div>
                     </div>
                     <input
@@ -609,10 +613,10 @@ export const SettingsModal: React.FC = () => {
                   >
                     <div>
                       <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                        启动应用时自动增量同步
+                        启动时自动扫描更新
                       </div>
                       <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        每次打开应用自动核对已挂载目录的新增/变更/离线文件
+                        每次打开软件自动检查各素材文件夹的新增、修改与失效文件
                       </div>
                     </div>
                     <input
@@ -629,18 +633,18 @@ export const SettingsModal: React.FC = () => {
                   >
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--text-primary)' }}>
-                        <span>结构化分组变更同步到本地文件夹</span>
+                        <span>目录结构分组同步到本地文件夹</span>
                         {settings.syncStructuredGroupsToDisk && (
                           <span
                             className="text-[0.68rem] px-1.5 py-0.2 rounded-full font-medium"
                             style={{ backgroundColor: 'rgba(245, 158, 11, 0.16)', color: 'var(--warning)' }}
                           >
-                            已开启本地同步
+                            已开启
                           </span>
                         )}
                       </div>
                       <div className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                        仅对通过「转换为自定义分组结构 / 生成分组」创建的结构化分组生效。开启后，在软件内新建子分组、重命名、拖拽调整层级或将同盘素材拖入该分组时，将同步修改本地硬盘上的文件夹与文件位置；删除子分组会将对应子文件夹移至 Windows 回收站（挂载根目录本体与普通手动创建的自定义分组永不受影响）。
+                        仅对「按目录生成分组」和 Eagle 导入生成的分组生效。开启后，在软件内新建子分组、改名、拖拽调整层级或拖入素材时，会同步修改本地硬盘中的文件夹；删除子分组会将对应子文件夹移至系统回收站。
                       </div>
                     </div>
                     <input
@@ -651,14 +655,121 @@ export const SettingsModal: React.FC = () => {
                         await updateSettings({ syncStructuredGroupsToDisk: checked })
                         showToast(
                           checked
-                            ? '已开启：结构化自定义分组的改动将同步到本地文件夹'
-                            : '已关闭：自定义分组仅保存在索引库，不改动本地文件夹',
+                            ? '已开启：目录结构分组的改动将同步到本地文件夹'
+                            : '已关闭：目录结构分组仅保存在软件内，不改动本地文件夹',
                           checked ? 'info' : 'success'
                         )
                       }}
                       className="accent-[var(--accent-solid)] w-4 h-4 mt-1 cursor-pointer shrink-0"
                     />
                   </label>
+
+                  {/* Custom Physical Group Creation Mode & Default Base Dir */}
+                  <div
+                    className="pt-3 border-t space-y-2.5"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                        <FolderSync className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                        <span>新建分组默认方式与实体文件夹位置</span>
+                      </div>
+                      <div className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        新建分组时可选择「仅软件内分组」或「本地实体文件夹」。若选择磁盘根目录（如 E:\），将自动创建专属文件夹{' '}
+                        <code className="font-mono">user_costom_PrismVault</code> 存放这些本地实体文件夹。
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'ask', label: '每次新建时自由选择' },
+                          { id: 'virtual', label: '默认仅软件内分组' },
+                          { id: 'physical', label: '默认本地实体文件夹' }
+                        ] as Array<{ id: CustomGroupCreationMode; label: string }>
+                      ).map((opt) => {
+                        const active = (settings.customGroupCreationMode ?? 'ask') === opt.id
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={async () => {
+                              await updateSettings({ customGroupCreationMode: opt.id })
+                              showToast(`新建分组默认方式已设为「${opt.label}」`, 'success')
+                            }}
+                            className="h-9 px-3 rounded-lg border text-xs font-medium text-left flex items-center gap-2 cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: active ? 'var(--bg-active)' : 'var(--bg-surface)',
+                              borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
+                              color: active ? 'var(--accent)' : 'var(--text-secondary)'
+                            }}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: active ? 'var(--accent)' : 'var(--border-strong)'
+                              }}
+                            />
+                            <span className="truncate">{opt.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <div
+                        className="flex-1 min-w-[200px] h-9 px-3 rounded-md border flex items-center text-xs font-mono truncate"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: settings.customPhysicalGroupBaseDir ? 'var(--text-primary)' : 'var(--text-muted)'
+                        }}
+                        title={settings.customPhysicalGroupBaseDir || '尚未设置默认存放目录'}
+                      >
+                        {settings.customPhysicalGroupBaseDir || '尚未指定默认存放位置（新建时再选择）'}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const picked = await window.api.groups.pickPhysicalBaseDir()
+                          if (picked) {
+                            await updateSettings({ customPhysicalGroupBaseDir: picked.resolvedBaseDir })
+                            showToast(
+                              picked.isDriveRoot
+                                ? `已选择磁盘根目录，默认目录自动设为 ${picked.resolvedBaseDir}`
+                                : `已设置默认存放目录：${picked.resolvedBaseDir}`,
+                              'success'
+                            )
+                          }
+                        }}
+                        className="h-9 px-3 rounded-md border text-xs font-medium flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                        <span>选择默认目录</span>
+                      </button>
+                      {settings.customPhysicalGroupBaseDir && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await updateSettings({ customPhysicalGroupBaseDir: '' })
+                            showToast('已清空默认存放目录', 'info')
+                          }}
+                          className="h-9 px-2.5 rounded-md border text-xs hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-secondary)'
+                          }}
+                        >
+                          清除
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </>
             )}
@@ -673,7 +784,7 @@ export const SettingsModal: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-sm font-semibold">
                       <Wrench className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                      <span>FFmpeg 视频缩略图与流解析引擎</span>
+                      <span>FFmpeg 视频封面与信息解析</span>
                     </div>
                     {ffmpegStatus?.available ? (
                       <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
@@ -689,7 +800,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="text-xs font-mono break-all" style={{ color: 'var(--text-muted)' }}>
-                    当前路径：{ffmpegStatus?.ffmpegPath || '未自动探测到（视频仍可播放，但无法生成预览帧）'}
+                    当前路径：{ffmpegStatus?.ffmpegPath || '未检测到（视频仍可播放，但无法生成视频封面图）'}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -749,13 +860,12 @@ export const SettingsModal: React.FC = () => {
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span style={{ color: 'var(--text-secondary)' }}>SQLite 数据库体积</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>数据库大小</span>
                         <span className="font-mono">{formatFileSize(cacheStats.dbBytes)}</span>
                       </div>
                       <div className="pt-1 space-y-1">
                         <div style={{ color: 'var(--text-secondary)' }}>
-                          当前缩略图缓存路径（3D 模型存放在 <code className="font-mono">models/</code>，CAD 图纸存放在{' '}
-                          <code className="font-mono">cad/</code>）：
+                          当前缩略图缓存目录：
                         </div>
                         <div
                           className="p-2 rounded-md border font-mono break-all select-text"
@@ -859,10 +969,10 @@ export const SettingsModal: React.FC = () => {
                     <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
                       <div>
                         <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                          移除索引目录时同步清理对应缩略图缓存
+                          移除素材文件夹时同步清理对应缩略图缓存
                         </div>
                         <div className="mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                          开启后，删除某个索引源目录会自动清理该目录下素材生成的缩略图与高清预览缓存，避免长期占用磁盘空间；若计划稍后重新挂载同一目录可临时关闭。
+                          开启后，移除素材文件夹会自动清理其生成的缩略图以节省空间；如计划稍后重新添加该文件夹可临时关闭。
                         </div>
                       </div>
                       <input
@@ -904,7 +1014,7 @@ export const SettingsModal: React.FC = () => {
                         const ok = await confirm({
                           title: '清空缩略图缓存',
                           message: '确定要清空当前缓存目录中的所有缩略图吗？',
-                          detail: '仅清理本应用生成的 WebP 缩略图，不影响原文件。之后可随时点击「补全缺失缩略图」重新生成。',
+                          detail: '仅清理软件生成的缩略图缓存，不影响原文件。之后可随时点击「补全缺失缩略图」重新生成。',
                           confirmText: '确认清空',
                           variant: 'warning'
                         })
@@ -955,19 +1065,19 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    通过 <kbd className="px-1.5 py-0.5 rounded bg-black/20 font-mono">Ctrl + V</kbd> 剪贴板粘贴或直接向窗口拖放导入的文件将存放在该独立目录；更改路径时会自动迁移全部已有文件并保持备注与分组无损。
+                    通过 <kbd className="px-1.5 py-0.5 rounded bg-black/20 font-mono">Ctrl + V</kbd> 粘贴或向窗口拖放导入的文件默认存放在此目录（若当前选中了本地实体文件夹则直接存入该文件夹）；更改路径会自动迁移已有文件。
                   </p>
 
                   {clipboardStats && (
                     <div className="space-y-2 text-xs">
                       <div className="flex justify-between">
-                        <span style={{ color: 'var(--text-secondary)' }}>已通过剪贴板导入</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>当前已导入文件</span>
                         <span className="font-mono">
-                          {clipboardStats.fileCount} 张 ({formatFileSize(clipboardStats.totalBytes)})
+                          {clipboardStats.fileCount} 个 ({formatFileSize(clipboardStats.totalBytes)})
                         </span>
                       </div>
                       <div className="space-y-1">
-                        <div style={{ color: 'var(--text-secondary)' }}>当前剪贴板存放路径：</div>
+                        <div style={{ color: 'var(--text-secondary)' }}>默认导入存放路径：</div>
                         <div
                           className="p-2 rounded-md border font-mono break-all select-text"
                           style={{
@@ -1031,7 +1141,7 @@ export const SettingsModal: React.FC = () => {
                           const ok = await confirm({
                             title: '恢复默认剪贴板目录',
                             message: '确定将剪贴板导入目录迁移回系统默认目录吗？',
-                            detail: '所有已导入的图片文件会自动迁回并保持分组与备注关联不变。',
+                            detail: '所有已导入的文件会自动迁回并保留原有的分组与备注。',
                             confirmText: '恢复默认',
                             variant: 'info'
                           })
@@ -1064,10 +1174,10 @@ export const SettingsModal: React.FC = () => {
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          移除剪贴板导入索引源时的本地文件处理
+                          移除剪贴板导入目录时的文件处理
                         </div>
                         <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
-                          仅针对 PrismVault 托管的「剪贴板导入」目录生效；普通磁盘索引目录永远绝不删除原文件
+                          仅针对「剪贴板导入」目录生效；其他普通素材文件夹移除时绝不会删除硬盘原文件
                         </div>
                       </div>
                     </div>
@@ -1130,10 +1240,10 @@ export const SettingsModal: React.FC = () => {
                   >
                     <div className="space-y-0.5">
                       <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        关闭窗口时隐藏到系统托盘（后台运行）
+                        关闭窗口时隐藏到系统托盘
                       </div>
                       <div className="text-[0.72rem] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                        开启后点击右上角关闭按钮将最小化到右下角任务栏托盘继续后台运行，点击托盘图标可瞬间呼出，右键托盘图标可彻底退出；关闭此项则直接退出程序。
+                        开启后点击关闭按钮将缩到右下角系统托盘后台运行，点托盘图标可随时呼出，右键图标可退出；关闭此项则直接退出软件。
                       </div>
                     </div>
                     <input
@@ -1172,7 +1282,7 @@ export const SettingsModal: React.FC = () => {
                         )}
                       </div>
                       <div className="text-[0.72rem] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                        随 Windows 登录自动启动 PrismVault；若同时开启「隐藏到系统托盘」，开机时将静默驻留后台不打扰桌面。
+                        随 Windows 登录自动启动 PrismVault；若同时开启「关闭窗口时隐藏到系统托盘」，开机将静默驻留后台。
                       </div>
                     </div>
                     <input
@@ -1204,7 +1314,7 @@ export const SettingsModal: React.FC = () => {
                         视频卡片悬停即时静音预览
                       </div>
                       <div className="text-[0.72rem] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                        鼠标悬停在视频卡片上约 0.3 秒即自动静音循环播放预览，移开立刻释放解码器资源。
+                        鼠标悬停在视频卡片上约 0.3 秒即自动静音循环预览，移开立刻停止。
                       </div>
                     </div>
                     <input
@@ -1231,7 +1341,7 @@ export const SettingsModal: React.FC = () => {
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                            启用全局快捷键「极速搜图浮窗」
+                            启用全局快捷搜索浮窗
                           </span>
                           <span
                             className="text-[0.66rem] px-1.5 py-0.2 rounded-full"
@@ -1241,7 +1351,7 @@ export const SettingsModal: React.FC = () => {
                           </span>
                         </div>
                         <div className="text-[0.72rem] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                          开启后可在任意软件（PS / Blender / AutoCAD / 微信等）中按全局快捷键瞬间呼出搜索浮窗，搜到素材可直接复制或拖出使用。
+                          开启后可在任意软件（PS / Blender / AutoCAD / 微信等）中按快捷键呼出搜索浮窗，搜到素材可直接复制或拖出使用。
                         </div>
                       </div>
                       <input
@@ -1257,8 +1367,8 @@ export const SettingsModal: React.FC = () => {
                           } else {
                             showToast(
                               enabled
-                                ? `已开启全局极速搜图浮窗（快捷键：${settings.quickSearchShortcut || 'Alt+Space'}）`
-                                : '已关闭全局极速搜图快捷键',
+                                ? `已开启全局快捷搜索（快捷键：${settings.quickSearchShortcut || 'Alt+Space'}）`
+                                : '已关闭全局快捷搜索',
                               'success'
                             )
                           }
@@ -1301,7 +1411,7 @@ export const SettingsModal: React.FC = () => {
                                     if (qsStatus.error) {
                                       showToast(qsStatus.error, 'error')
                                     } else {
-                                      showToast(`已将极速搜图快捷键设为 ${accel}`, 'success')
+                                      showToast(`已将快捷搜索快捷键设为 ${accel}`, 'success')
                                     }
                                   }}
                                   className="px-2.5 h-7 rounded-md border font-mono text-xs cursor-pointer transition-colors"
@@ -1319,6 +1429,55 @@ export const SettingsModal: React.FC = () => {
                         </div>
                       </div>
                     )}
+                  </div>
+                </div>
+
+                {/* Drag-and-Drop Assets to Group Policy */}
+                <div
+                  className="rounded-lg border p-4 space-y-3"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <ArrowRightLeft className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span>拖拽素材到分组时的默认操作</span>
+                  </div>
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    把素材拖进分组或子文件夹卡片时，默认执行「移动」（从原处移出）还是「复制」（保留原处），或每次弹窗选择。
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'ask', label: '每次弹窗询问（默认）' },
+                        { id: 'move', label: '默认移动（从原处移出）' },
+                        { id: 'copy', label: '默认复制（保留原处）' }
+                      ] as Array<{ id: GroupDragDropPolicy; label: string }>
+                    ).map((opt) => {
+                      const active = (settings.groupDragDropPolicy ?? 'ask') === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={async () => {
+                            await updateSettings({ groupDragDropPolicy: opt.id })
+                            showToast(`拖拽素材至分组行为已设为「${opt.label}」`, 'success')
+                          }}
+                          className="h-9 px-3 rounded-lg border text-xs font-medium text-left flex items-center gap-2 cursor-pointer transition-colors"
+                          style={{
+                            backgroundColor: active ? 'var(--bg-active)' : 'var(--bg-surface)',
+                            borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
+                            color: active ? 'var(--accent)' : 'var(--text-secondary)'
+                          }}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: active ? 'var(--accent)' : 'var(--border-strong)'
+                            }}
+                          />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
 
@@ -1380,10 +1539,10 @@ export const SettingsModal: React.FC = () => {
                 >
                   <div className="flex items-center gap-2 text-sm font-semibold">
                     <ClipboardPaste className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                    <span>单次批量导入提醒阈值（剪贴板与拖放通用）</span>
+                    <span>批量导入提醒上限（剪贴板与拖放通用）</span>
                   </div>
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    当通过 <kbd className="px-1.5 py-0.5 rounded bg-black/20 font-mono">Ctrl + V</kbd> 或拖放导入的文件总数或总大小超过以下阈值时，将弹出确认提醒；设为 <code className="font-mono">0</code> 表示不限制。导入同名文件时会自动弹出缩略图对比确认窗。
+                    粘贴或拖放导入的文件数量或总大小超过以下上限时会弹出确认提醒，设为 <code className="font-mono">0</code> 表示不限制。遇到同名文件会自动弹出对比确认窗。
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label
@@ -1391,7 +1550,7 @@ export const SettingsModal: React.FC = () => {
                       style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
                     >
                       <span className="block font-medium" style={{ color: 'var(--text-primary)' }}>
-                        最大单次导入文件数量
+                        单次导入文件数量上限
                       </span>
                       <div className="flex items-center gap-2">
                         <input
@@ -1419,7 +1578,7 @@ export const SettingsModal: React.FC = () => {
                       style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
                     >
                       <span className="block font-medium" style={{ color: 'var(--text-primary)' }}>
-                        最大单次导入总体积
+                        单次导入总大小上限
                       </span>
                       <div className="flex items-center gap-2">
                         <input
@@ -1480,10 +1639,10 @@ export const SettingsModal: React.FC = () => {
                   className="rounded-lg border p-4 space-y-3"
                   style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
                 >
-                  <div className="text-sm font-semibold">界面主题（WinUI 3 风格）</div>
+                  <div className="text-sm font-semibold">界面主题</div>
                   <div className="grid grid-cols-2 gap-3">
                     {[
-                      { id: 'dark' as const, label: '深色 Fluent 工作台', icon: Moon },
+                      { id: 'dark' as const, label: '深色护眼模式', icon: Moon },
                       { id: 'light' as const, label: '浅色明亮模式', icon: Sun }
                     ].map(({ id, label, icon: Icon }) => {
                       const active = settings.theme === id
@@ -1527,9 +1686,9 @@ export const SettingsModal: React.FC = () => {
                       [
                         {
                           id: 'aurora' as BackdropStyle,
-                          title: '棱镜流光（Prism Aurora）',
+                          title: '棱镜流光',
                           badge: '默认推荐',
-                          desc: '多色光学弥散流光 + 磨砂玻璃层次，契合棱镜匣质感',
+                          desc: '多色流光搭配磨砂玻璃质感，层次通透',
                           swatchDark:
                             'radial-gradient(circle at 20% 25%, #38bdf8 0%, transparent 55%), radial-gradient(circle at 82% 25%, #a855f7 0%, transparent 55%), radial-gradient(circle at 60% 88%, #ec4899 0%, transparent 55%), #121520',
                           swatchLight:
@@ -1537,12 +1696,12 @@ export const SettingsModal: React.FC = () => {
                         },
                         {
                           id: 'mica' as BackdropStyle,
-                          title: 'Win11 原生云母（Mica）',
+                          title: 'Win11 原生云母',
                           badge: appInfo?.micaSupported ? '跟随壁纸' : '需 Win11 22H2+',
                           disabled: appInfo ? !appInfo.micaSupported : false,
                           desc: appInfo?.micaSupported
-                            ? '调用 Windows 11 系统真云母，柔和透出当前桌面壁纸色彩'
-                            : '当前系统不支持原生云母，已自动回退为棱镜流光效果',
+                            ? 'Windows 11 原生云母材质，柔和透出桌面壁纸色彩'
+                            : '当前系统不支持云母效果，已自动切换为棱镜流光',
                           swatchDark:
                             'linear-gradient(135deg, rgba(96,165,250,0.28) 0%, rgba(45,48,60,0.85) 55%, rgba(167,139,250,0.22) 100%)',
                           swatchLight:
@@ -1550,9 +1709,9 @@ export const SettingsModal: React.FC = () => {
                         },
                         {
                           id: 'pastel' as BackdropStyle,
-                          title: '谷歌柔彩（Google Pastel）',
+                          title: '谷歌柔彩',
                           badge: '静态护眼',
-                          desc: '低饱和度静态弥散柔彩底，清透轻盈、零动画开销',
+                          desc: '柔和低饱和静态渐变底色，清透轻盈更省电',
                           swatchDark:
                             'linear-gradient(135deg, #161d2f 0%, #1d1a30 50%, #152427 100%)',
                           swatchLight:
@@ -1560,9 +1719,9 @@ export const SettingsModal: React.FC = () => {
                         },
                         {
                           id: 'solid' as BackdropStyle,
-                          title: '经典纯色（Classic Solid）',
-                          badge: '校色友好',
-                          desc: '标准中性纯灰界面，适合对画面校色有极致要求的场景',
+                          title: '经典纯色',
+                          badge: '修图校色',
+                          desc: '标准中性纯灰界面，适合修图和对色彩要求高的场景',
                           swatchDark: 'linear-gradient(135deg, #202020 0%, #2b2b2b 100%)',
                           swatchLight: 'linear-gradient(135deg, #f3f3f3 0%, #ffffff 100%)'
                         }
@@ -1624,10 +1783,10 @@ export const SettingsModal: React.FC = () => {
                   >
                     <div className="space-y-0.5">
                       <div className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
-                        开启背景流体呼吸动画（仅棱镜流光生效）
+                        开启背景呼吸动画（仅棱镜流光生效）
                       </div>
                       <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
-                        关闭后保持静态极光更省电；进入大图 / 3D / CAD 预览时也会自动暂停动画保障 4K 流畅度
+                        关闭后保持静态流光更省电；打开大图、3D 或 CAD 预览时会自动暂停动画
                       </div>
                     </div>
                     <input
@@ -1800,8 +1959,8 @@ export const SettingsModal: React.FC = () => {
                     <div className="flex gap-1.5">
                       {(
                         [
-                          { id: 'cover', label: '铺满裁剪 (Cover)' },
-                          { id: 'contain', label: '完整留白 (Contain)' }
+                          { id: 'cover', label: '裁剪填满' },
+                          { id: 'contain', label: '完整显示' }
                         ] as Array<{ id: GridFitMode; label: string }>
                       ).map((opt) => (
                         <button
@@ -1858,7 +2017,7 @@ export const SettingsModal: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      面向创作者的跨盘符、零复制本地全媒体素材管理工具 —— 统一纳管图片（含 PSD/PSB/TIFF）、视频、音频、文本与文档，提供瀑布流 / 等比双视图、一体化内嵌预览、层级分组与 Markdown 备注。
+                      面向创作者的本地全媒体素材管理工具 —— 不复制原文件，统一整理图片（含 PSD / PSB / TIFF）、视频、音频、文档、3D 模型与 CAD 图纸，支持多级分组与 Markdown 备注。
                     </p>
                   </div>
                 </div>
@@ -1923,7 +2082,7 @@ export const SettingsModal: React.FC = () => {
                       }}
                     >
                       <RefreshCw className="w-4 h-4 animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
-                      <span>正在通过多源加速通道检查 PrismVault 最新版本...</span>
+                      <span>正在检查新版本...</span>
                     </div>
                   )}
 
@@ -2111,7 +2270,7 @@ export const SettingsModal: React.FC = () => {
                                 >
                                   <Download className="w-3.5 h-3.5" />
                                   <span>
-                                    改下
+                                    切换下载
                                     {updateState.release.recommendedAsset.kind === 'installer'
                                       ? `便携版 .zip (${formatFileSize(updateState.release.portableAsset.size)})`
                                       : `安装版 .exe (${formatFileSize(updateState.release.installerAsset.size)})`}
@@ -2201,7 +2360,7 @@ export const SettingsModal: React.FC = () => {
                                     color: 'var(--success)'
                                   }}
                                 >
-                                  SHA-256 校验通过
+                                  文件校验通过
                                 </span>
                               )}
                               {updateState.download.routeLabel && (
@@ -2223,12 +2382,12 @@ export const SettingsModal: React.FC = () => {
                                 {updateState.download.kind === 'installer' ? (
                                   <>
                                     <ArrowUpCircle className="w-4 h-4" />
-                                    <span>立即退出并安装更新</span>
+                                    <span>立即退出并安装</span>
                                   </>
                                 ) : (
                                   <>
                                     <FolderOpen className="w-4 h-4" />
-                                    <span>打开更新包所在目录</span>
+                                    <span>打开更新包目录</span>
                                   </>
                                 )}
                               </button>
@@ -2240,13 +2399,13 @@ export const SettingsModal: React.FC = () => {
                                   style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
                                 >
                                   <FolderOpen className="w-3.5 h-3.5" />
-                                  <span>打开安装包位置</span>
+                                  <span>打开所在目录</span>
                                 </button>
                               )}
                             </div>
                             {updateState.download.kind === 'portable' && (
                               <div className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                                便携版升级提示：请先关闭当前 PrismVault，将下载的压缩包解压并覆盖程序目录即可；索引数据库、分组与备注保存在系统用户目录中，升级不会丢失。
+                                便携版升级：请关闭软件后将压缩包解压覆盖程序目录，分组与备注数据会自动保留。
                               </div>
                             )}
                           </div>
@@ -2279,17 +2438,17 @@ export const SettingsModal: React.FC = () => {
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
                         <Globe className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-                        <span>自定义加速镜像前缀（可选，默认已内置国内自动加速）</span>
+                        <span>自定义下载加速地址（可选，默认已内置国内加速）</span>
                       </div>
                       <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                        留空时软件会自动从多条国内免代理节点与 GitHub 直连中测速选优，并支持断流自动切线续传与 SHA-256 安全校验；仅在你有专属加速地址时才需手动填写。
+                        留空时会自动择优加速下载并校验文件完整性，仅在你有专属加速地址时才需填写。
                       </div>
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
                           value={mirrorDraft}
                           onChange={(e) => setMirrorDraft(e.target.value)}
-                          placeholder="留空即自动测速选优（无需手动配置）；可填私人镜像如 https://your-proxy.example/"
+                          placeholder="留空即自动加速（无需配置），可填专属地址如 https://your-proxy.example/"
                           className="flex-1 h-8 px-2.5 rounded-md border text-xs font-mono outline-none select-text focus:border-[var(--accent)]"
                           style={{
                             backgroundColor: 'var(--bg-surface)',
@@ -2492,9 +2651,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                   {eagleWizard.inspect.libraryPath}
                 </div>
                 <div className="flex justify-between gap-2 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>探测到结构</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>检测到内容</span>
                   <span className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
-                    {eagleWizard.inspect.folderCount} 个多级分组 · {eagleWizard.inspect.itemCount} 个素材项目
+                    {eagleWizard.inspect.folderCount} 个分组 · {eagleWizard.inspect.itemCount} 个素材
                   </span>
                 </div>
               </div>
@@ -2503,12 +2662,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                 className="rounded-lg border p-3.5 space-y-1 text-xs"
                 style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
               >
-                <div style={{ color: 'var(--text-muted)' }}>迁移目标存放目录（将按分组结构整理源文件）</div>
+                <div style={{ color: 'var(--text-muted)' }}>导入存放位置（将按原分组整理文件）</div>
                 <div className="font-mono break-all" style={{ color: 'var(--text-primary)' }}>
                   {eagleWizard.targetDir}
                 </div>
                 <div className="pt-1" style={{ color: 'var(--text-muted)' }}>
-                  自动过滤 Eagle 的 `_thumbnail` 缩略图与回收站项目，由本软件重新生成缩略图并完整保留多级分组、备注与标签。
+                  自动跳过 Eagle 自带缩略图与回收站项目，完整保留多级分组、备注与标签。
                 </div>
               </div>
 
@@ -2559,10 +2718,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                     />
                     <div className="text-xs space-y-0.5">
                       <div className="font-semibold" style={{ color: 'var(--danger)' }}>
-                        校验复制成功后，删除原 Eagle 对应素材目录（移至回收站）
+                        复制确认无误后，将原 Eagle 素材移至系统回收站
                       </div>
                       <div style={{ color: 'var(--text-muted)' }}>
-                        仅在目标文件字节数校验完全一致后，才将对应原项目移入 Windows 回收站，避免重复占用磁盘空间。
+                        仅在确认目标文件完整复制后才会移入回收站，避免占用双份硬盘空间。
                       </div>
                     </div>
                   </label>

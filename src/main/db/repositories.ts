@@ -10,7 +10,9 @@ import type {
   ConvertSourceToGroupsResult,
   DuplicateGroup,
   GroupFlat,
+  GroupKind,
   GroupNode,
+  GroupPreviewThumb,
   LibraryStats,
   SourceRoot
 } from '@shared/types'
@@ -56,6 +58,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   deleteThumbsOnRemoveSource: true,
   syncStructuredGroupsToDisk: false,
   structuredGroupSyncNoticeSeen: false,
+  groupDragDropPolicy: 'ask',
+  customGroupCreationMode: 'ask',
+  customPhysicalGroupBaseDir: '',
   lastSeenVersion: ''
 }
 
@@ -292,7 +297,7 @@ export function convertSourceRootToGroups(rootId: number): ConvertSourceToGroups
       createdGroups: 0,
       reusedGroups: 0,
       assignedAssets: 0,
-      error: '未找到对应的索引源目录。'
+      error: '未找到对应的素材文件夹。'
     }
   }
 
@@ -320,10 +325,10 @@ export function convertSourceRootToGroups(rootId: number): ConvertSourceToGroups
 
   const now = Date.now()
   const insertGroupStmt = db.prepare(
-    'INSERT INTO groups (parent_id, name, color, sort_order, created_at, source_root_id, linked_dir_path) VALUES (?, ?, ?, 0, ?, ?, ?)'
+    `INSERT INTO groups (parent_id, name, color, sort_order, created_at, source_root_id, linked_dir_path, group_kind) VALUES (?, ?, ?, 0, ?, ?, ?, 'structured')`
   )
   const bindExistingLinkStmt = db.prepare(
-    'UPDATE groups SET source_root_id = ?, linked_dir_path = ? WHERE id = ?'
+    `UPDATE groups SET source_root_id = ?, linked_dir_path = ?, group_kind = 'structured' WHERE id = ?`
   )
   const assignStmt = db.prepare('INSERT OR IGNORE INTO asset_groups (asset_id, group_id, created_at) VALUES (?, ?, ?)')
 
@@ -408,10 +413,18 @@ interface GroupRow {
   created_at: number
   source_root_id?: number | null
   linked_dir_path?: string | null
+  group_kind?: string | null
   asset_count?: number
 }
 
 function mapGroupRow(row: GroupRow): GroupFlat {
+  const rawKind = row.group_kind
+  const groupKind: GroupKind =
+    rawKind === 'structured' || rawKind === 'custom_physical' || rawKind === 'virtual'
+      ? rawKind
+      : row.linked_dir_path
+        ? 'structured'
+        : 'virtual'
   return {
     id: Number(row.id),
     parentId: row.parent_id != null ? Number(row.parent_id) : null,
@@ -421,7 +434,8 @@ function mapGroupRow(row: GroupRow): GroupFlat {
     createdAt: Number(row.created_at),
     assetCount: Number(row.asset_count ?? 0),
     sourceRootId: row.source_root_id != null ? Number(row.source_root_id) : null,
-    linkedDirPath: row.linked_dir_path ?? null
+    linkedDirPath: row.linked_dir_path ?? null,
+    groupKind
   }
 }
 
@@ -545,6 +559,7 @@ export function createGroup(data: {
   color?: string
   sourceRootId?: number | null
   linkedDirPath?: string | null
+  groupKind?: GroupKind
 }): GroupFlat {
   const db = getDb()
   const now = Date.now()
@@ -552,14 +567,30 @@ export function createGroup(data: {
   const color = data.color || '#6366f1'
   const sourceRootId = data.sourceRootId ?? null
   const linkedDirPath = data.linkedDirPath ?? null
+  const groupKind: GroupKind = data.groupKind ?? (linkedDirPath ? 'custom_physical' : 'virtual')
   const res = db
     .prepare(
-      'INSERT INTO groups (parent_id, name, color, sort_order, created_at, source_root_id, linked_dir_path) VALUES (?, ?, ?, 0, ?, ?, ?)'
+      'INSERT INTO groups (parent_id, name, color, sort_order, created_at, source_root_id, linked_dir_path, group_kind) VALUES (?, ?, ?, 0, ?, ?, ?, ?)'
     )
-    .run(parentId, data.name.trim(), color, now, sourceRootId, linkedDirPath)
+    .run(parentId, data.name.trim(), color, now, sourceRootId, linkedDirPath, groupKind)
   const id = Number(res.lastInsertRowid)
   const row = db.prepare('SELECT * FROM groups WHERE id = ?').get(id) as unknown as GroupRow
   return mapGroupRow({ ...row, asset_count: 0 })
+}
+
+export function updateGroupLinkAndKind(
+  id: number,
+  sourceRootId: number | null,
+  linkedDirPath: string | null,
+  groupKind: GroupKind
+): void {
+  const db = getDb()
+  db.prepare('UPDATE groups SET source_root_id = ?, linked_dir_path = ?, group_kind = ? WHERE id = ?').run(
+    sourceRootId,
+    linkedDirPath,
+    groupKind,
+    id
+  )
 }
 
 export function detachGroupLinksForSubtree(groupId: number): void {
@@ -570,9 +601,9 @@ export function detachGroupLinksForSubtree(groupId: number): void {
   try {
     for (const idChunk of chunkArray(ids, 900)) {
       const placeholders = idChunk.map(() => '?').join(',')
-      db.prepare(`UPDATE groups SET source_root_id = NULL, linked_dir_path = NULL WHERE id IN (${placeholders})`).run(
-        ...idChunk
-      )
+      db.prepare(
+        `UPDATE groups SET source_root_id = NULL, linked_dir_path = NULL, group_kind = 'virtual' WHERE id IN (${placeholders})`
+      ).run(...idChunk)
     }
     db.exec('COMMIT')
   } catch (err) {
@@ -783,6 +814,131 @@ export function assignAssetsToGroups(assetIds: number[], groupIds: number[]): vo
   }
 }
 
+export function moveAssetGroupMembership(
+  assetIds: number[],
+  targetGroupId: number,
+  removeFromGroupIds: number[] | 'all_others'
+): void {
+  if (assetIds.length === 0) return
+  const db = getDb()
+  const now = Date.now()
+  const delAllOthers = db.prepare('DELETE FROM asset_groups WHERE asset_id = ? AND group_id != ?')
+  const delOne = db.prepare('DELETE FROM asset_groups WHERE asset_id = ? AND group_id = ?')
+  const ins = db.prepare('INSERT OR IGNORE INTO asset_groups (asset_id, group_id, created_at) VALUES (?, ?, ?)')
+  db.exec('BEGIN')
+  try {
+    for (const aid of assetIds) {
+      if (removeFromGroupIds === 'all_others') {
+        delAllOthers.run(aid, targetGroupId)
+      } else {
+        for (const gid of removeFromGroupIds) {
+          if (gid !== targetGroupId) delOne.run(aid, gid)
+        }
+      }
+      ins.run(aid, targetGroupId, now)
+    }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
+export function getAssetsDirectlyInGroup(groupId: number): Asset[] {
+  const db = getDb()
+  const rows = db
+    .prepare(
+      `SELECT a.*,
+        (SELECT GROUP_CONCAT(ag2.group_id) FROM asset_groups ag2 WHERE ag2.asset_id = a.id) AS group_ids_csv
+       FROM assets a
+       JOIN asset_groups ag ON ag.asset_id = a.id
+       WHERE ag.group_id = ? AND a.status = 'active'`
+    )
+    .all(groupId) as unknown as AssetRow[]
+  return rows.map(mapAssetRow)
+}
+
+export function getChildGroupsByParentId(parentId: number): GroupFlat[] {
+  const db = getDb()
+  const rows = db
+    .prepare('SELECT * FROM groups WHERE parent_id = ? ORDER BY sort_order ASC, created_at ASC')
+    .all(parentId) as unknown as GroupRow[]
+  return rows.map(mapGroupRow)
+}
+
+export function replaceGroupAssetEdge(groupId: number, oldAssetId: number, newAssetId: number): void {
+  const db = getDb()
+  const now = Date.now()
+  db.exec('BEGIN')
+  try {
+    db.prepare('DELETE FROM asset_groups WHERE group_id = ? AND asset_id = ?').run(groupId, oldAssetId)
+    db.prepare('INSERT OR IGNORE INTO asset_groups (asset_id, group_id, created_at) VALUES (?, ?, ?)').run(
+      newAssetId,
+      groupId,
+      now
+    )
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
+export function getGroupPreviewThumbs(
+  groupIds: number[],
+  limitPerGroup = 4
+): Record<number, GroupPreviewThumb[]> {
+  const result: Record<number, GroupPreviewThumb[]> = {}
+  if (!Array.isArray(groupIds) || groupIds.length === 0) return result
+  const db = getDb()
+  const includeOther = shouldIncludeOtherFiles()
+  const limit = Math.max(1, Math.min(8, Math.floor(limitPerGroup || 4)))
+
+  const stmt = db.prepare(
+    `WITH RECURSIVE tree(id) AS (
+       SELECT ?
+       UNION ALL
+       SELECT g.id FROM groups g JOIN tree t ON g.parent_id = t.id
+     )
+     SELECT a.id, a.thumb_path, a.media_type, a.file_name
+     FROM assets a
+     WHERE a.status = 'active'
+       ${includeOther ? '' : "AND a.media_type != 'other'"}
+       AND EXISTS (
+         SELECT 1 FROM asset_groups ag
+         WHERE ag.asset_id = a.id AND ag.group_id IN (SELECT id FROM tree)
+       )
+     ORDER BY
+       CASE
+         WHEN a.thumb_path IS NOT NULL THEN 0
+         WHEN a.media_type = 'image' THEN 1
+         ELSE 2
+       END ASC,
+       a.indexed_at DESC,
+       a.id DESC
+     LIMIT ?`
+  )
+
+  for (const rawId of groupIds) {
+    const gid = Number(rawId)
+    if (!Number.isFinite(gid)) continue
+    const rows = stmt.all(gid, limit) as Array<{
+      id: number
+      thumb_path: string | null
+      media_type: MediaType
+      file_name: string
+    }>
+    result[gid] = rows.map((r) => ({
+      assetId: Number(r.id),
+      thumbPath: r.thumb_path ?? null,
+      mediaType: r.media_type,
+      fileName: r.file_name
+    }))
+  }
+
+  return result
+}
+
 export function unassignAssetsFromGroups(assetIds: number[], groupIds: number[]): void {
   if (assetIds.length === 0 || groupIds.length === 0) return
   const db = getDb()
@@ -980,17 +1136,34 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
     where.push(`a.dominant_colors IS NOT NULL AND a.dominant_colors != '' AND a.dominant_colors != '[]'`)
   }
 
-  if (filter.rootId != null) {
+  const effectiveRootIds =
+    filter.rootIds && filter.rootIds.length > 0
+      ? Array.from(new Set(filter.rootIds))
+      : filter.rootId != null
+        ? [filter.rootId]
+        : []
+  if (effectiveRootIds.length === 1) {
     where.push(`a.root_id = ?`)
-    params.push(filter.rootId)
+    params.push(effectiveRootIds[0])
+  } else if (effectiveRootIds.length > 1) {
+    const placeholders = effectiveRootIds.map(() => '?').join(',')
+    where.push(`a.root_id IN (${placeholders})`)
+    params.push(...effectiveRootIds)
   }
 
-  if (filter.groupId != null) {
+  const effectiveGroupIds =
+    filter.groupIds && filter.groupIds.length > 0
+      ? Array.from(new Set(filter.groupIds))
+      : filter.groupId != null
+        ? [filter.groupId]
+        : []
+  if (effectiveGroupIds.length > 0) {
+    const placeholders = effectiveGroupIds.map(() => '?').join(',')
     if (filter.includeSubgroups !== false) {
       where.push(
         `EXISTS (
            WITH RECURSIVE sub_groups(id) AS (
-             SELECT ?
+             SELECT id FROM groups WHERE id IN (${placeholders})
              UNION ALL
              SELECT g.id FROM groups g JOIN sub_groups sg ON g.parent_id = sg.id
            )
@@ -998,10 +1171,10 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
            WHERE ag.asset_id = a.id AND ag.group_id IN (SELECT id FROM sub_groups)
          )`
       )
-      params.push(filter.groupId)
+      params.push(...effectiveGroupIds)
     } else {
-      where.push(`EXISTS (SELECT 1 FROM asset_groups ag WHERE ag.asset_id = a.id AND ag.group_id = ?)`)
-      params.push(filter.groupId)
+      where.push(`EXISTS (SELECT 1 FROM asset_groups ag WHERE ag.asset_id = a.id AND ag.group_id IN (${placeholders}))`)
+      params.push(...effectiveGroupIds)
     }
   }
 
@@ -1028,6 +1201,8 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
     orderSql = `ORDER BY a.created_at ${dir}, a.id ${dir}`
   } else if (filter.sortField === 'modified_at') {
     orderSql = `ORDER BY a.modified_at ${dir}, a.id ${dir}`
+  } else if (filter.sortField === 'indexed_at') {
+    orderSql = `ORDER BY a.indexed_at ${dir}, a.id ${dir}`
   } else if (filter.sortField === 'file_size') {
     orderSql = `ORDER BY a.file_size ${dir}, a.id ${dir}`
   } else if (filter.sortField === 'name') {

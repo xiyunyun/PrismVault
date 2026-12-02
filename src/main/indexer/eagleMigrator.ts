@@ -219,7 +219,13 @@ export async function migrateFromEagle(
 
   fs.mkdirSync(targetDir, { recursive: true })
 
-  // 1. Parse Eagle folder hierarchy & recreate exact nested groups in SQLite
+  // 1. Register target directory as an indexed source_root first so Eagle groups bind cleanly as structured groups
+  const driveRoot = path.parse(targetDir).root.replace(/[\\/]+$/, '')
+  const baseAlias = path.basename(targetDir) || driveRoot
+  const rootAlias = driveRoot && baseAlias !== driveRoot ? `${baseAlias} (${driveRoot})` : baseAlias
+  const sourceRoot = createSourceRoot(targetDir, rootAlias)
+
+  // 2. Parse Eagle folder hierarchy & recreate exact nested structured groups in SQLite
   const libMeta = JSON.parse(await fsp.readFile(metaPath, 'utf8')) as EagleLibraryMeta
   const db = getDb()
 
@@ -227,7 +233,12 @@ export async function migrateFromEagle(
   let groupsCreated = 0
   let colorCounter = 0
 
-  const findOrCreateGroup = (name: string, parentId: number | null, color: string): number => {
+  const findOrCreateGroup = (
+    name: string,
+    parentId: number | null,
+    color: string,
+    linkedDirPath: string
+  ): number => {
     const existing =
       parentId == null
         ? (db.prepare('SELECT id FROM groups WHERE parent_id IS NULL AND name = ?').get(name) as
@@ -238,9 +249,19 @@ export async function migrateFromEagle(
             | undefined)
 
     if (existing) {
+      db.prepare(
+        `UPDATE groups SET source_root_id = ?, linked_dir_path = ?, group_kind = 'structured' WHERE id = ?`
+      ).run(sourceRoot.id, linkedDirPath, Number(existing.id))
       return Number(existing.id)
     }
-    const created = createGroup({ name, parentId, color })
+    const created = createGroup({
+      name,
+      parentId,
+      color,
+      sourceRootId: sourceRoot.id,
+      linkedDirPath,
+      groupKind: 'structured'
+    })
     groupsCreated++
     return created.id
   }
@@ -252,8 +273,9 @@ export async function migrateFromEagle(
       const color =
         (folder.iconColor && EAGLE_COLOR_MAP[folder.iconColor.toLowerCase()]) ||
         FALLBACK_COLORS[colorCounter++ % FALLBACK_COLORS.length]
-      const groupId = findOrCreateGroup(folderName, parentId, color)
       const segments = [...parentSegments, sanitizeSegment(folderName)]
+      const linkedDir = path.join(targetDir, ...segments)
+      const groupId = findOrCreateGroup(folderName, parentId, color, linkedDir)
       folderMap.set(folder.id, { groupId, pathSegments: segments })
       if (folder.children && folder.children.length > 0) {
         walkFolders(folder.children, groupId, segments)
@@ -263,15 +285,9 @@ export async function migrateFromEagle(
 
   // Create/reuse ONE top-level Eagle parent group named after the library so imported folders stay cleanly organized
   const eagleLibraryName = path.basename(eagleDir).replace(/\.library$/i, '').trim() || 'Eagle 素材库'
-  const eagleRootGroupId = findOrCreateGroup(eagleLibraryName, null, '#0ea5e9')
+  const eagleRootGroupId = findOrCreateGroup(eagleLibraryName, null, '#0ea5e9', targetDir)
 
   walkFolders(libMeta.folders, eagleRootGroupId, [])
-
-  // 2. Register target directory as an indexed source_root
-  const driveRoot = path.parse(targetDir).root.replace(/[\\/]+$/, '')
-  const baseAlias = path.basename(targetDir) || driveRoot
-  const rootAlias = driveRoot && baseAlias !== driveRoot ? `${baseAlias} (${driveRoot})` : baseAlias
-  const sourceRoot = createSourceRoot(targetDir, rootAlias)
 
   // 3. Enumerate all *.info item folders
   const entries = await fsp.readdir(imagesDir, { withFileTypes: true })

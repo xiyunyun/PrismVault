@@ -53,6 +53,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   deleteThumbsOnRemoveSource: true,
   syncStructuredGroupsToDisk: false,
   structuredGroupSyncNoticeSeen: false,
+  groupDragDropPolicy: 'ask',
+  customGroupCreationMode: 'ask',
+  customPhysicalGroupBaseDir: '',
   lastSeenVersion: ''
 }
 
@@ -83,6 +86,16 @@ interface ClipboardRemoveDialogState {
 
 interface StructuredGroupNoticeDialogState {
   resolve: () => void
+}
+
+export type GroupDragDropChoice = 'cancel' | 'move' | 'copy'
+
+interface GroupDragDropDialogState {
+  assetIds: number[]
+  targetGroup: GroupNode
+  sourceGroupId: number | null
+  isPhysicalTarget: boolean
+  resolve: (res: { action: GroupDragDropChoice; dontAskAgain: boolean }) => void
 }
 
 const EMPTY_STATS: LibraryStats = {
@@ -134,7 +147,10 @@ interface LibraryState {
   colorHex: string | null
   filterBarOpen: boolean
   groupId: number | null
+  groupIds: number[]
+  includeSubgroups: boolean
   rootId: number | null
+  rootIds: number[]
   search: string
   sortField: SortField
   sortOrder: SortOrder
@@ -159,6 +175,7 @@ interface LibraryState {
   importConflictDialog: ImportConflictDialogState | null
   clipboardRemoveDialog: ClipboardRemoveDialogState | null
   structuredGroupNoticeDialog: StructuredGroupNoticeDialogState | null
+  groupDragDropDialog: GroupDragDropDialogState | null
 
   // Inline quick audio playback state
   playingAudioId: number | null
@@ -189,7 +206,12 @@ interface LibraryState {
   toggleFilterBar: () => void
   clearAdvancedFilters: () => void
   setGroupId: (groupId: number | null) => void
+  toggleGroupId: (groupId: number, multi: boolean) => void
+  clearGroupIds: () => void
+  setIncludeSubgroups: (includeSubgroups: boolean) => void
   setRootId: (rootId: number | null) => void
+  toggleRootId: (rootId: number, multi: boolean) => void
+  clearRootIds: () => void
   setSearch: (search: string) => void
   setSort: (field: SortField, order?: SortOrder) => void
   resetFilters: () => void
@@ -252,6 +274,13 @@ interface LibraryState {
   finishClipboardRemove: (action: ClipboardRemoveChoice, dontAskAgain: boolean) => void
   showStructuredGroupNoticeIfNeeded: () => Promise<void>
   finishStructuredGroupNotice: () => Promise<void>
+  promptGroupDragDrop: (opts: {
+    assetIds: number[]
+    targetGroup: GroupNode
+    sourceGroupId: number | null
+    isPhysicalTarget: boolean
+  }) => Promise<{ action: GroupDragDropChoice; dontAskAgain: boolean }>
+  finishGroupDragDrop: (action: GroupDragDropChoice, dontAskAgain: boolean) => void
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -268,8 +297,10 @@ function buildFilter(state: LibraryState, opts?: { limit?: number; offset?: numb
     hasNoteOnly: state.hasNoteOnly,
     colorHex: state.colorHex,
     groupId: state.groupId,
-    includeSubgroups: true,
+    groupIds: state.groupIds,
+    includeSubgroups: state.includeSubgroups || state.search.trim().length > 0,
     rootId: state.rootId,
+    rootIds: state.rootIds,
     search: state.search,
     sortField: state.sortField,
     sortOrder: state.sortOrder,
@@ -299,7 +330,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   colorHex: null,
   filterBarOpen: false,
   groupId: null,
+  groupIds: [],
+  includeSubgroups: false,
   rootId: null,
+  rootIds: [],
   search: '',
   sortField: 'modified_at',
   sortOrder: 'desc',
@@ -323,6 +357,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   importConflictDialog: null,
   clipboardRemoveDialog: null,
   structuredGroupNoticeDialog: null,
+  groupDragDropDialog: null,
   playingAudioId: null,
   appInfo: null,
   updateState: null,
@@ -384,8 +419,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         if (seq !== querySeq) return
         const inUnfilteredAll =
           state.smartView === 'all' &&
-          !state.groupId &&
-          !state.rootId &&
+          state.groupIds.length === 0 &&
+          state.rootIds.length === 0 &&
           !state.search.trim() &&
           !state.colorHex &&
           state.mediaTypes.length === 0 &&
@@ -452,7 +487,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   setSmartView: (smartView) => {
-    set({ smartView, groupId: null, rootId: null, previewAssetId: null, compareAssetIds: [] })
+    set({
+      smartView,
+      groupId: null,
+      groupIds: [],
+      rootId: null,
+      rootIds: [],
+      previewAssetId: null,
+      compareAssetIds: []
+    })
     get().refreshAssets()
   },
 
@@ -549,12 +592,91 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   setGroupId: (groupId) => {
-    set({ groupId, smartView: 'all', rootId: null, previewAssetId: null, compareAssetIds: [] })
+    const groupIds = groupId != null ? [groupId] : []
+    set({
+      groupId,
+      groupIds,
+      smartView: 'all',
+      rootId: null,
+      rootIds: [],
+      previewAssetId: null,
+      compareAssetIds: []
+    })
+    get().refreshAssets()
+  },
+
+  toggleGroupId: (id, multi) => {
+    set((state) => {
+      let nextIds: number[]
+      if (multi) {
+        nextIds = state.groupIds.includes(id) ? state.groupIds.filter((g) => g !== id) : [...state.groupIds, id]
+      } else if (state.groupIds.length === 1 && state.groupIds[0] === id) {
+        nextIds = []
+      } else {
+        nextIds = [id]
+      }
+      return {
+        groupIds: nextIds,
+        groupId: nextIds.length === 1 ? nextIds[0] : null,
+        smartView: 'all',
+        rootId: null,
+        rootIds: [],
+        previewAssetId: null,
+        compareAssetIds: []
+      }
+    })
+    get().refreshAssets()
+  },
+
+  clearGroupIds: () => {
+    set({ groupId: null, groupIds: [], previewAssetId: null, compareAssetIds: [] })
+    get().refreshAssets()
+  },
+
+  setIncludeSubgroups: (includeSubgroups) => {
+    set({ includeSubgroups, previewAssetId: null, compareAssetIds: [] })
     get().refreshAssets()
   },
 
   setRootId: (rootId) => {
-    set({ rootId, smartView: 'all', groupId: null, previewAssetId: null, compareAssetIds: [] })
+    const rootIds = rootId != null ? [rootId] : []
+    set({
+      rootId,
+      rootIds,
+      smartView: 'all',
+      groupId: null,
+      groupIds: [],
+      previewAssetId: null,
+      compareAssetIds: []
+    })
+    get().refreshAssets()
+  },
+
+  toggleRootId: (id, multi) => {
+    set((state) => {
+      let nextIds: number[]
+      if (multi) {
+        nextIds = state.rootIds.includes(id) ? state.rootIds.filter((r) => r !== id) : [...state.rootIds, id]
+      } else if (state.rootIds.length === 1 && state.rootIds[0] === id) {
+        nextIds = []
+      } else {
+        nextIds = [id]
+      }
+      return {
+        rootIds: nextIds,
+        rootId: nextIds.length === 1 ? nextIds[0] : null,
+        smartView: 'all',
+        groupId: null,
+        groupIds: [],
+        previewAssetId: null,
+        compareAssetIds: []
+      }
+    })
+    get().refreshAssets()
+  },
+
+  clearRootIds: () => {
+    set({ rootId: null, rootIds: [], previewAssetId: null, compareAssetIds: [] })
     get().refreshAssets()
   },
 
@@ -584,7 +706,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       hasNoteOnly: false,
       colorHex: null,
       groupId: null,
+      groupIds: [],
       rootId: null,
+      rootIds: [],
       search: '',
       previewAssetId: null,
       compareAssetIds: []
@@ -656,7 +780,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const loadedIds = state.assets.map((a) => a.id)
     set({ selectedIds: loadedIds })
     if (state.hasMoreAssets && state.totalAssets > loadedIds.length) {
-      state.showToast(`已选中当前已加载的 ${loadedIds.length} 项（共 ${state.totalAssets} 项）`, 'info')
+      state.showToast(`已选中当前加载的 ${loadedIds.length} 项（共 ${state.totalAssets} 项）`, 'info')
     }
   },
 
@@ -739,7 +863,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         hasNoteOnly: false,
         colorHex: null,
         groupId: null,
+        groupIds: [],
         rootId: null,
+        rootIds: [],
         search: '',
         compareAssetIds: []
       })
@@ -890,11 +1016,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     } else {
       const willCleanThumbs = settings.deleteThumbsOnRemoveSource
       const ok = await confirm({
-        title: `移除索引目录「${src.alias}」`,
-        message: `确定从 PrismVault 中移除索引源「${src.alias}」吗？`,
+        title: `移除素材文件夹「${src.alias}」`,
+        message: `确定从素材库中移除「${src.alias}」吗？`,
         detail: willCleanThumbs
-          ? '将移除该目录的索引记录、备注与分组关联，并同步清理对应缩略图缓存（可在「设置 → 媒体与缓存」中关闭）；绝不会删除硬盘上的任何原始文件。'
-          : '仅移除该目录的索引记录、备注与分组关联，保留已生成的缩略图缓存（可在「设置 → 媒体与缓存」中开启自动清理）；绝不会删除硬盘上的任何原始文件。',
+          ? '将清除该文件夹在软件中的记录、备注与分组关联，并同步清理对应缩略图缓存（可在「设置 → 媒体与缓存」中关闭）；不会删除硬盘上的任何原文件。'
+          : '仅清除该文件夹在软件中的记录、备注与分组关联，保留缩略图缓存（可在「设置 → 媒体与缓存」中开启自动清理）；不会删除硬盘上的任何原文件。',
         confirmText: '确认移除',
         variant: 'danger'
       })
@@ -902,8 +1028,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
 
     const res = await window.api.sources.remove(src.id, { deleteClipboardFiles })
-    if (rootId === src.id) {
-      setRootId(null)
+    const curRoots = get().rootIds
+    if (curRoots.includes(src.id)) {
+      const nextRoots = curRoots.filter((r) => r !== src.id)
+      set({ rootIds: nextRoots, rootId: nextRoots.length === 1 ? nextRoots[0] : null })
     }
 
     const details: string[] = []
@@ -916,7 +1044,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       details.push(`清理 ${res.removedThumbs} 个缩略图缓存`)
     }
     showToast(
-      details.length > 0 ? `已移除「${src.alias}」（${details.join('，')}）` : `已移除索引目录「${src.alias}」`,
+      details.length > 0 ? `已移除「${src.alias}」（${details.join('，')}）` : `已移除素材文件夹「${src.alias}」`,
       res.trashedFiles > 0 ? 'info' : 'info'
     )
     await refreshAll()
@@ -946,5 +1074,21 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ structuredGroupNoticeDialog: null })
     await get().updateSettings({ structuredGroupSyncNoticeSeen: true })
     cur.resolve()
+  },
+
+  promptGroupDragDrop: (opts) => {
+    return new Promise<{ action: GroupDragDropChoice; dontAskAgain: boolean }>((resolve) => {
+      const existing = get().groupDragDropDialog
+      if (existing) existing.resolve({ action: 'cancel', dontAskAgain: false })
+      set({ groupDragDropDialog: { ...opts, resolve } })
+    })
+  },
+
+  finishGroupDragDrop: (action, dontAskAgain) => {
+    const cur = get().groupDragDropDialog
+    if (cur) {
+      set({ groupDragDropDialog: null })
+      cur.resolve({ action, dontAskAgain })
+    }
   }
 }))

@@ -54,7 +54,7 @@ export const ClipboardSourceRemoveDialog: React.FC = () => {
           <div className="flex-1 min-w-0 space-y-2">
             <div className="flex items-start justify-between gap-2">
               <h3 className="text-base font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
-                移除剪贴板导入索引源「{source.alias}」
+                移除剪贴板导入目录「{source.alias}」
               </h3>
               <button
                 type="button"
@@ -67,8 +67,8 @@ export const ClipboardSourceRemoveDialog: React.FC = () => {
             </div>
 
             <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              该目录为 PrismVault 剪贴板 / 拖放导入的托管存放目录（当前包含{' '}
-              <strong style={{ color: 'var(--text-primary)' }}>{source.assetCount}</strong> 个已索引素材）。移除索引时，是否同时将这些本地副本移至 Windows 系统回收站？
+              该文件夹用于存放通过剪贴板粘贴或拖放导入的文件（当前有{' '}
+              <strong style={{ color: 'var(--text-primary)' }}>{source.assetCount}</strong> 个素材）。从素材库移除时，是否一并将这些文件移至系统回收站？
             </p>
 
             <div
@@ -124,7 +124,7 @@ export const ClipboardSourceRemoveDialog: React.FC = () => {
             }}
           >
             <FolderArchive className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-            <span>仅移除索引（保留本地文件）</span>
+            <span>仅移除记录（保留本地文件）</span>
           </button>
           <button
             type="button"
@@ -133,7 +133,7 @@ export const ClipboardSourceRemoveDialog: React.FC = () => {
             style={{ backgroundColor: 'var(--danger)' }}
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>同时移至回收站并移除</span>
+            <span>移除并移至回收站</span>
           </button>
         </div>
       </div>

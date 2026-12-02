@@ -18,10 +18,13 @@ import {
   assignAssetsToGroups,
   createSourceRoot,
   getAssetById,
+  getGroupById,
   listSourceRoots,
   shouldIncludeOtherFiles,
   updateSettings
 } from '../db/repositories'
+import { shouldGroupSyncToDisk } from './structuredGroupSync'
+import { watcherManager } from './watcher'
 import {
   classifyExtension,
   decodeTextBuffer,
@@ -362,6 +365,32 @@ function ensureClipboardSourceRoot(): number {
   return root.id
 }
 
+function resolveImportDestination(targetGroupId?: number | null): {
+  destDir: string
+  rootId: number
+  isCustomGroupDir: boolean
+} {
+  if (targetGroupId != null) {
+    const group = getGroupById(targetGroupId)
+    if (group && shouldGroupSyncToDisk(group) && group.sourceRootId != null && group.linkedDirPath) {
+      const resolved = path.resolve(group.linkedDirPath)
+      fs.mkdirSync(resolved, { recursive: true })
+      return {
+        destDir: resolved,
+        rootId: group.sourceRootId,
+        isCustomGroupDir: true
+      }
+    }
+  }
+  const clipDir = path.resolve(getClipboardDir())
+  fs.mkdirSync(clipDir, { recursive: true })
+  return {
+    destDir: clipDir,
+    rootId: ensureClipboardSourceRoot(),
+    isCustomGroupDir: false
+  }
+}
+
 async function indexImportedFile(
   rootId: number,
   destPath: string,
@@ -489,7 +518,10 @@ async function replaceExistingAssetFile(
  * Inspects an arbitrary list of local file/folder paths (used by both Drag-and-Drop and Clipboard files).
  * Detects filename conflicts against existing assets and builds quick preview thumbnails for side-by-side comparison.
  */
-export async function inspectImportPaths(inputPaths: string[]): Promise<ClipboardInspectResult> {
+export async function inspectImportPaths(
+  inputPaths: string[],
+  targetGroupId?: number | null
+): Promise<ClipboardInspectResult> {
   if (!inputPaths || inputPaths.length === 0) {
     return {
       hasContent: false,
@@ -517,14 +549,19 @@ export async function inspectImportPaths(inputPaths: string[]): Promise<Clipboar
     }
   }
 
-  const clipDir = path.resolve(getClipboardDir())
+  const { destDir, isCustomGroupDir } = resolveImportDestination(targetGroupId)
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
   const conflicts: ImportConflictItem[] = []
   const seenConflictNames = new Set<string>()
 
   for (const f of files) {
-    // Files already residing inside clipDir or another mounted source_root are linked/grouped in-place (zero-copy)
-    if (findContainingIndexedRoot(f.filePath, clipDir)) {
+    // If importing into default clipboard dir, files already in any mounted root link zero-copy;
+    // if importing into a selected physical custom/synced folder, only skip if already in that exact destDir.
+    if (isCustomGroupDir) {
+      if (path.dirname(path.resolve(f.filePath)).toLowerCase() === destDir.toLowerCase()) {
+        continue
+      }
+    } else if (findContainingIndexedRoot(f.filePath, destDir)) {
       continue
     }
 
@@ -535,7 +572,7 @@ export async function inspectImportPaths(inputPaths: string[]): Promise<Clipboar
       continue
     }
 
-    const existing = findConflictingAsset(fileName, clipDir, includeOther)
+    const existing = findConflictingAsset(fileName, destDir, includeOther)
     if (existing) {
       seenConflictNames.add(lowerName)
       const ext = normalizeExt(path.extname(fileName))
@@ -569,10 +606,10 @@ export async function inspectImportPaths(inputPaths: string[]): Promise<Clipboar
 /**
  * Inspects the OS clipboard without writing any files yet.
  */
-export async function inspectClipboard(): Promise<ClipboardInspectResult> {
+export async function inspectClipboard(targetGroupId?: number | null): Promise<ClipboardInspectResult> {
   const rawPaths = await readAllCopiedPaths()
   if (rawPaths.length > 0) {
-    return inspectImportPaths(rawPaths)
+    return inspectImportPaths(rawPaths, targetGroupId)
   }
 
   const nativeImg = clipboard.readImage()
@@ -607,9 +644,10 @@ export async function commitClipboardImport(opts: {
   filePaths?: string[]
   resolutions?: Record<string, ConflictResolution>
 }): Promise<ClipboardImportResult> {
-  const clipDir = path.resolve(getClipboardDir())
-  fs.mkdirSync(clipDir, { recursive: true })
-  const rootId = ensureClipboardSourceRoot()
+  const { destDir, rootId, isCustomGroupDir } = resolveImportDestination(opts.targetGroupId)
+  if (isCustomGroupDir) {
+    watcherManager.suppressRoot(rootId, 3000)
+  }
 
   const resultAssets: Asset[] = []
   let importedCount = 0
@@ -636,9 +674,13 @@ export async function commitClipboardImport(opts: {
           continue
         }
 
-        // Zero-copy fast path: if the file is already inside clipDir or any mounted source_root,
-        // reuse or index it in-place and assign to targetGroupId without duplicating onto clipDir!
-        const indexedRootHit = findContainingIndexedRoot(resolvedSrc, clipDir)
+        const alreadyInDestDir = path.dirname(resolvedSrc).toLowerCase() === destDir.toLowerCase()
+        const indexedRootHit = isCustomGroupDir
+          ? alreadyInDestDir
+            ? { rootId, isClipDir: false }
+            : null
+          : findContainingIndexedRoot(resolvedSrc, destDir)
+
         if (indexedRootHit) {
           const existingRow = db
             .prepare(`SELECT id, status FROM assets WHERE lower(file_path) = lower(?) LIMIT 1`)
@@ -670,7 +712,7 @@ export async function commitClipboardImport(opts: {
         const fileName = path.basename(resolvedSrc)
         const lowerName = fileName.toLowerCase()
         const existing = !replacedNamesInBatch.has(lowerName)
-          ? findConflictingAsset(fileName, clipDir, includeOther)
+          ? findConflictingAsset(fileName, destDir, includeOther)
           : null
         const resolution =
           opts.resolutions?.[resolvedSrc.toLowerCase()] ?? opts.resolutions?.[srcPath.toLowerCase()]
@@ -690,8 +732,8 @@ export async function commitClipboardImport(opts: {
           continue
         }
 
-        // Default, 'keep_both', or intra-batch duplicate filename: copy to unique non-colliding path in clipDir
-        const destPath = makeUniquePath(clipDir, fileName)
+        // Default, 'keep_both', or intra-batch duplicate filename: copy to unique non-colliding path in destDir
+        const destPath = makeUniquePath(destDir, fileName)
         await fsp.copyFile(resolvedSrc, destPath)
         const srcStat = await fsp.stat(resolvedSrc)
         await fsp.utimes(destPath, srcStat.atime, srcStat.mtime).catch(() => undefined)
@@ -750,7 +792,7 @@ export async function commitClipboardImport(opts: {
     }
   }
 
-  const destPath = makeUniquePath(clipDir, formatTimestampName())
+  const destPath = makeUniquePath(destDir, formatTimestampName())
   await fsp.writeFile(destPath, pngBuf)
   const asset = await indexImportedFile(rootId, destPath, opts.targetGroupId)
   if (asset) {

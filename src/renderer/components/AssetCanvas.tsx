@@ -26,6 +26,7 @@ import {
 import { useLibraryStore } from '../store/useLibraryStore'
 import { AssetCard } from './AssetCard'
 import { AppLogo } from './AppLogo'
+import { SubfolderGridSection } from './SubfolderGridSection'
 import { flattenGroupTree, getFileMediaUrl, GROUP_COLORS } from '../utils/mediaUrl'
 import { isPdfExt } from '@shared/mediaTypes'
 import type { Asset, GridAspectRatio, GroupNode } from '@shared/types'
@@ -102,10 +103,18 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     gridFitMode,
     cardSize,
     videoHoverPreview,
+    groupDragDropPolicy,
+    syncStructuredGroupsToDisk,
     smartView,
     groupId,
+    groupIds,
+    includeSubgroups,
+    setIncludeSubgroups,
+    setGroupId,
+    search,
     selectedIds,
     totalAssets,
+    statsTotalActive,
     hasMoreAssets,
     loadingMore,
     loadMoreAssets,
@@ -115,7 +124,10 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     toggleFavorite,
     openCompare,
     openImageConvert,
+    internalDragAssetIds,
     setInternalDragAssetIds,
+    promptGroupDragDrop,
+    updateSettings,
     resetFilters,
     playingAudioId,
     setPlayingAudioId,
@@ -132,10 +144,18 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       gridFitMode: s.settings.gridFitMode,
       cardSize: s.settings.cardSize,
       videoHoverPreview: s.settings.videoHoverPreview,
+      groupDragDropPolicy: s.settings.groupDragDropPolicy,
+      syncStructuredGroupsToDisk: s.settings.syncStructuredGroupsToDisk,
       smartView: s.smartView,
       groupId: s.groupId,
+      groupIds: s.groupIds,
+      includeSubgroups: s.includeSubgroups,
+      setIncludeSubgroups: s.setIncludeSubgroups,
+      setGroupId: s.setGroupId,
+      search: s.search,
       selectedIds: s.selectedIds,
       totalAssets: s.totalAssets,
+      statsTotalActive: s.stats.totalActive,
       hasMoreAssets: s.hasMoreAssets,
       loadingMore: s.loadingMore,
       loadMoreAssets: s.loadMoreAssets,
@@ -145,7 +165,10 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       toggleFavorite: s.toggleFavorite,
       openCompare: s.openCompare,
       openImageConvert: s.openImageConvert,
+      internalDragAssetIds: s.internalDragAssetIds,
       setInternalDragAssetIds: s.setInternalDragAssetIds,
+      promptGroupDragDrop: s.promptGroupDragDrop,
+      updateSettings: s.updateSettings,
       resetFilters: s.resetFilters,
       playingAudioId: s.playingAudioId,
       setPlayingAudioId: s.setPlayingAudioId,
@@ -156,6 +179,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
   )
 
   const containerRef = useRef<HTMLDivElement>(null)
+  const subfolderSectionRef = useRef<HTMLDivElement>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const mainMenuRef = useRef<HTMLDivElement>(null)
   const closeGroupMenuTimerRef = useRef<number | null>(null)
@@ -164,6 +188,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
   const savedScrollTopRef = useRef(0)
   const scrollRafRef = useRef<number | null>(null)
   const [viewport, setViewport] = useState({ width: 900, height: 700 })
+  const [topSectionHeight, setTopSectionHeight] = useState(0)
   const [scrollTop, setScrollTop] = useState(0)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [groupMenuSearch, setGroupMenuSearch] = useState('')
@@ -171,6 +196,115 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
   const [creatingGroup, setCreatingGroup] = useState(false)
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+
+  const activeGroupBreadcrumb = useMemo(() => {
+    if (groupIds.length !== 1 || groupId == null) return [] as GroupNode[]
+    const findPath = (nodes: GroupNode[], targetId: number, chain: GroupNode[]): GroupNode[] | null => {
+      for (const n of nodes) {
+        const nextChain = [...chain, n]
+        if (n.id === targetId) return nextChain
+        if (n.children.length > 0) {
+          const hit = findPath(n.children, targetId, nextChain)
+          if (hit) return hit
+        }
+      }
+      return null
+    }
+    return findPath(groups, groupId, []) ?? []
+  }, [groups, groupId, groupIds])
+
+  const activeGroup =
+    activeGroupBreadcrumb.length > 0 ? activeGroupBreadcrumb[activeGroupBreadcrumb.length - 1] : null
+  const hasSubfolderSection = Boolean(
+    activeGroup && (activeGroup.children.length > 0 || activeGroupBreadcrumb.length > 1)
+  )
+
+  // Reset scroll to top when switching group directory
+  useEffect(() => {
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0
+      savedScrollTopRef.current = 0
+      setScrollTop(0)
+    }
+  }, [groupId])
+
+  // Track subfolder grid section height so virtual scrolling offsets remain exact
+  useEffect(() => {
+    if (!hasSubfolderSection) {
+      setTopSectionHeight(0)
+      return
+    }
+    const el = subfolderSectionRef.current
+    if (!el) return
+    const measure = () => {
+      const h = Math.ceil(el.offsetHeight)
+      setTopSectionHeight((prev) => (prev === h ? prev : h))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hasSubfolderSection, activeGroup?.id, activeGroup?.children.length, cardSize, assets.length, includeSubgroups])
+
+  const handleDropAssetsOnSubgroup = useCallback(
+    async (assetIds: number[], targetGroup: GroupNode) => {
+      if (assetIds.length === 0) return
+      if (internalDragAssetIds.length > 0) setInternalDragAssetIds([])
+      try {
+        const isPhysicalTarget = Boolean(
+          targetGroup.linkedDirPath &&
+            (targetGroup.groupKind === 'custom_physical' ||
+              (targetGroup.groupKind === 'structured' && syncStructuredGroupsToDisk))
+        )
+        let mode: 'move' | 'copy' = 'move'
+        if (groupDragDropPolicy === 'move') {
+          mode = 'move'
+        } else if (groupDragDropPolicy === 'copy') {
+          mode = 'copy'
+        } else {
+          const choice = await promptGroupDragDrop({
+            assetIds,
+            targetGroup,
+            sourceGroupId: groupId,
+            isPhysicalTarget
+          })
+          if (choice.action === 'cancel') return
+          mode = choice.action
+          if (choice.dontAskAgain) {
+            await updateSettings({ groupDragDropPolicy: choice.action })
+          }
+        }
+        await window.api.groups.assignAssets(assetIds, [targetGroup.id], {
+          mode,
+          sourceGroupId: groupId
+        })
+        showToast(
+          mode === 'move'
+            ? `已将 ${assetIds.length} 项移动至「${targetGroup.name}」`
+            : `已将 ${assetIds.length} 项复制至「${targetGroup.name}」`,
+          'success'
+        )
+        await refreshAll()
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message.replace(/^Error invoking remote method '[^']+': Error:\s*/, '')
+            : String(err)
+        showToast(msg || '归入子分组失败', 'error')
+      }
+    },
+    [
+      groupDragDropPolicy,
+      groupId,
+      internalDragAssetIds.length,
+      promptGroupDragDrop,
+      refreshAll,
+      setInternalDragAssetIds,
+      showToast,
+      syncStructuredGroupsToDisk,
+      updateSettings
+    ]
+  )
 
   // Measure container width & height reactively — outer <main ref={containerRef}> is ALWAYS mounted
   // so ResizeObserver continuously responds when LeftSidebar / RightInspector open, close, or resize!
@@ -316,10 +450,14 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
   }, [cancelCloseGroupMenu])
 
   const { layoutItems, totalHeight, maxItemHeight } = useMemo(() => {
+    if (assets.length === 0) {
+      return { layoutItems: [] as LayoutItem[], totalHeight: 0, maxItemHeight: 0 }
+    }
     const innerWidth = Math.max(220, viewport.width - PADDING * 2)
     const targetColWidth = cardSize
     const cols = Math.max(1, Math.floor((innerWidth + GAP) / (targetColWidth + GAP)))
     const colWidth = (innerWidth - GAP * (cols - 1)) / cols
+    const minCanvasH = hasSubfolderSection ? 160 : viewport.height
 
     if (viewMode === 'waterfall') {
       const colHeights = new Array<number>(cols).fill(PADDING)
@@ -343,7 +481,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
         colHeights[minCol] = y + totalCardHeight + GAP
       }
 
-      const maxH = Math.max(...colHeights, viewport.height) + PADDING
+      const maxH = Math.max(...colHeights, minCanvasH) + PADDING
       return { layoutItems: items, totalHeight: maxH, maxItemHeight: maxHItem }
     } else {
       const ratio = getGridRatioValue(gridAspectRatio)
@@ -360,17 +498,18 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       }
 
       const rows = Math.ceil(assets.length / cols)
-      const maxH = Math.max(PADDING * 2 + rows * (totalCardHeight + GAP), viewport.height)
+      const maxH = Math.max(PADDING * 2 + rows * (totalCardHeight + GAP), minCanvasH)
       return { layoutItems: items, totalHeight: maxH, maxItemHeight: totalCardHeight }
     }
-  }, [assets, viewport.width, viewport.height, cardSize, viewMode, gridAspectRatio])
+  }, [assets, viewport.width, viewport.height, cardSize, viewMode, gridAspectRatio, hasSubfolderSection])
 
   // layoutItems[i].y is monotonically non-decreasing in BOTH waterfall and grid modes -> O(log N + K) binary search!
   const visibleItems = useMemo(() => {
     const n = layoutItems.length
     if (n === 0) return []
-    const minY = scrollTop - OVERSCAN_PX
-    const maxY = scrollTop + viewport.height + OVERSCAN_PX
+    const effectiveScrollTop = Math.max(0, scrollTop - topSectionHeight)
+    const minY = effectiveScrollTop - OVERSCAN_PX
+    const maxY = effectiveScrollTop + viewport.height + OVERSCAN_PX
     const searchStartY = minY - maxItemHeight
 
     let lo = 0
@@ -390,7 +529,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       }
     }
     return result
-  }, [layoutItems, maxItemHeight, scrollTop, viewport.height])
+  }, [layoutItems, maxItemHeight, scrollTop, topSectionHeight, viewport.height])
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget
@@ -413,12 +552,12 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     try {
       const added = await window.api.sources.pickAndAdd()
       if (added) {
-        showToast(`已挂载目录「${added.alias}」，正在扫描...`, 'success')
+        showToast(`已添加文件夹「${added.alias}」，正在扫描...`, 'success')
         await refreshAll()
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': Error:\s*/, '') : String(err)
-      showToast(msg || '添加索引目录失败', 'error')
+      showToast(msg || '添加文件夹失败', 'error')
     }
   }
 
@@ -665,7 +804,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
             欢迎使用 PrismVault（棱镜匣）
           </h2>
           <p className="text-sm max-w-lg leading-relaxed mb-6" style={{ color: 'var(--text-secondary)' }}>
-            挂载你在 D 盘、E 盘、F 盘等任意位置的素材目录，系统将通过<strong>零复制索引</strong>统一管理图片（含 PSD / PSB / TIFF）、视频、音频与文本文档，支持瀑布流 / 等比双视图、一体化内嵌预览、层级分组与 Markdown 备注。
+            添加电脑任意盘符中的文件夹，<strong>不复制、不改动原文件</strong>，统一浏览和管理图片（含 PSD / PSB / TIFF）、视频、音频、文档、3D 模型与 CAD 图纸，支持多级分组与 Markdown 备注。
           </p>
           <button
             type="button"
@@ -674,24 +813,24 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
             style={{ backgroundColor: 'var(--accent-solid)' }}
           >
             <FolderPlus className="w-4 h-4" />
-            <span>挂载第一个本地目录</span>
+            <span>添加第一个素材文件夹</span>
           </button>
         </div>
-      ) : assets.length === 0 ? (
+      ) : assets.length === 0 && !hasSubfolderSection ? (
         <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
           <SearchX className="w-12 h-12 mb-3 opacity-45" style={{ color: 'var(--text-muted)' }} />
           <div className="text-base font-medium mb-1.5" style={{ color: 'var(--text-primary)' }}>
             {smartView === 'missing'
-              ? '没有离线或失效的文件'
+              ? '没有离线 / 失效的素材'
               : smartView === 'hidden'
                 ? '没有已隐藏的素材'
                 : '当前筛选条件下没有找到素材'}
           </div>
           <p className="text-sm mb-5" style={{ color: 'var(--text-muted)' }}>
             {smartView === 'missing'
-              ? '所有已索引的本地文件均正常在线。'
+              ? '所有已添加的本地素材都正常可用。'
               : smartView === 'hidden'
-                ? '在列表中右键选择「从库中隐藏」的文件会暂存在这里，随时可以恢复显示。'
+                ? '右键选择「从素材库隐藏」的素材会暂存在这里，随时可以恢复显示。'
                 : '试试切换素材类型、更换分组，或清空搜索关键词。'}
           </p>
           <button
@@ -711,49 +850,51 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
         <>
           {smartView === 'missing' && (
             <div
-              className="sticky top-0 z-20 px-4 py-2.5 border-b flex items-center justify-between text-xs backdrop-blur-md"
+              className="sticky top-0 z-30 px-4 py-2.5 border-b flex items-center justify-between text-xs shadow-sm"
               style={{
-                backgroundColor: 'rgba(245, 158, 11, 0.14)',
-                borderColor: 'rgba(245, 158, 11, 0.28)',
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                borderLeft: '3px solid var(--warning)',
                 color: 'var(--text-primary)'
               }}
             >
               <span>
-                这些文件的原始路径暂时不可达（外置硬盘未接入或已被移动/删除）。插回硬盘并点击顶部「同步」可自动恢复。
+                以下素材暂时找不到原文件（可能是移动硬盘未接入，或文件已被移动/删除）。接回硬盘后点击顶部「扫描更新」可自动找回。
               </span>
               <button
                 type="button"
                 onClick={async () => {
                   const ok = await confirm({
                     title: '清空离线 / 失效记录',
-                    message: '确定要清除所有离线文件的索引记录吗？',
-                    detail: '仅清除失效的索引与备注记录，不会影响本地硬盘中的任何文件。',
+                    message: '确定清空所有离线 / 失效素材的记录吗？',
+                    detail: '仅清除素材库中的失效记录和备注，不会删除硬盘上的任何文件。',
                     confirmText: '确认清空',
                     variant: 'danger'
                   })
                   if (!ok) return
                   const n = await window.api.assets.removeMissing()
-                  showToast(`已清理 ${n} 条失效记录`)
+                  showToast(`已清空 ${n} 条离线 / 失效记录`)
                   await refreshAll()
                 }}
                 className="h-8 px-3 rounded-md bg-amber-600 text-white text-xs font-medium hover:bg-amber-500 cursor-pointer shrink-0 ml-3"
               >
-                清空失效记录
+                清空记录
               </button>
             </div>
           )}
 
           {smartView === 'hidden' && (
             <div
-              className="sticky top-0 z-20 px-4 py-2.5 border-b flex items-center justify-between text-xs backdrop-blur-md"
+              className="sticky top-0 z-30 px-4 py-2.5 border-b flex items-center justify-between text-xs shadow-sm"
               style={{
-                backgroundColor: 'var(--bg-active)',
+                backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-subtle)',
+                borderLeft: '3px solid var(--accent)',
                 color: 'var(--text-primary)'
               }}
             >
               <span>
-                这些文件仅从主素材库中隐藏，硬盘上的原始文件均完好保留。可右键单个取消隐藏，或一键全部恢复显示。
+                这些素材仅在素材库中隐藏，硬盘原文件完好保留。右键可单独恢复，或一键全部恢复显示。
               </span>
               <button
                 type="button"
@@ -761,7 +902,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                   const totalHidden = Math.max(assets.length, totalAssets)
                   const ok = await confirm({
                     title: `恢复全部已隐藏素材（${totalHidden} 项）`,
-                    message: `确定将全部 ${totalHidden} 个已隐藏素材恢复到主库中显示吗？`,
+                    message: `确定将全部 ${totalHidden} 个已隐藏素材恢复到素材库中显示吗？`,
                     confirmText: '全部恢复',
                     variant: 'info'
                   })
@@ -778,35 +919,67 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
             </div>
           )}
 
-          <div data-canvas-bg="true" className="relative w-full" style={{ height: `${totalHeight}px` }}>
-            {visibleItems.map((item) => (
-              <div
-                key={item.asset.id}
-                style={{
-                  position: 'absolute',
-                  transform: `translate3d(${item.x}px, ${item.y}px, 0)`,
-                  width: `${item.width}px`,
-                  height: `${item.height}px`
-                }}
-              >
-                <AssetCard
-                  asset={item.asset}
-                  viewMode={viewMode}
-                  gridFitMode={gridFitMode}
-                  mediaHeight={item.mediaHeight}
-                  selected={selectedSet.has(item.asset.id)}
-                  isPlayingAudio={playingAudioId === item.asset.id}
-                  videoHoverPreview={videoHoverPreview !== false}
-                  onSelect={handleCardSelect}
-                  onDoubleClick={handleCardDoubleClick}
-                  onContextMenu={handleOpenContextMenu}
-                  onDragStart={handleCardDragStart}
-                  onToggleAudioPlay={handleToggleAudioPlay}
-                  onToggleFavorite={handleCardToggleFavorite}
-                />
+          {hasSubfolderSection && activeGroup && (
+            <div ref={subfolderSectionRef}>
+              <SubfolderGridSection
+                parentGroup={activeGroup}
+                breadcrumb={activeGroupBreadcrumb}
+                cardSize={cardSize}
+                includeSubgroups={includeSubgroups}
+                hasSearch={search.trim().length > 0}
+                directAssetCount={totalAssets}
+                refreshToken={statsTotalActive}
+                internalDragAssetIds={internalDragAssetIds}
+                onNavigateGroup={setGroupId}
+                onToggleIncludeSubgroups={() => setIncludeSubgroups(!includeSubgroups)}
+                onDropAssetsOnSubgroup={handleDropAssetsOnSubgroup}
+              />
+            </div>
+          )}
+
+          {assets.length === 0 && hasSubfolderSection && activeGroup && activeGroup.children.length === 0 && (
+            <div className="w-full py-20 flex flex-col items-center justify-center p-8 text-center">
+              <SearchX className="w-11 h-11 mb-3 opacity-40" style={{ color: 'var(--text-muted)' }} />
+              <div className="text-sm font-medium mb-1" style={{ color: 'var(--text-primary)' }}>
+                分组「{activeGroup.name}」中暂无素材
               </div>
-            ))}
-          </div>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                可将素材拖入该分组，或按 Ctrl + V 粘贴文件直接导入此处。
+              </p>
+            </div>
+          )}
+
+          {assets.length > 0 && (
+            <div data-canvas-bg="true" className="relative w-full" style={{ height: `${totalHeight}px` }}>
+              {visibleItems.map((item) => (
+                <div
+                  key={item.asset.id}
+                  style={{
+                    position: 'absolute',
+                    transform: `translate3d(${item.x}px, ${item.y}px, 0)`,
+                    width: `${item.width}px`,
+                    height: `${item.height}px`
+                  }}
+                >
+                  <AssetCard
+                    asset={item.asset}
+                    viewMode={viewMode}
+                    gridFitMode={gridFitMode}
+                    mediaHeight={item.mediaHeight}
+                    selected={selectedSet.has(item.asset.id)}
+                    isPlayingAudio={playingAudioId === item.asset.id}
+                    videoHoverPreview={videoHoverPreview !== false}
+                    onSelect={handleCardSelect}
+                    onDoubleClick={handleCardDoubleClick}
+                    onContextMenu={handleOpenContextMenu}
+                    onDragStart={handleCardDragStart}
+                    onToggleAudioPlay={handleToggleAudioPlay}
+                    onToggleFavorite={handleCardToggleFavorite}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
           {hasMoreAssets && (
             <div className="py-4 flex items-center justify-center">
               <button
@@ -869,7 +1042,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                 className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
               >
                 <ExternalLink className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                <span>用系统默认软件打开</span>
+                <span>用默认软件打开</span>
               </button>
 
               <button
@@ -882,7 +1055,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                 className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
               >
                 <FolderOpen className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                <span>在资源管理器中显示</span>
+                <span>在资源管理器中定位</span>
               </button>
 
               <button
@@ -894,7 +1067,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                   setContextMenu(null)
                   const res = await window.api.system.copyFilesToClipboard(paths, 'file')
                   showToast(
-                    res.ok ? `已复制 ${targetIds.length} 个文件到剪贴板（可粘贴到微信/资源管理器/软件）` : res.error || '复制文件失败',
+                    res.ok ? `已复制 ${targetIds.length} 个文件到剪贴板` : res.error || '复制文件失败',
                     res.ok ? 'success' : 'error'
                   )
                 }}
@@ -918,7 +1091,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                     setContextMenu(null)
                     const res = await window.api.system.copyFilesToClipboard([p], 'image')
                     showToast(
-                      res.ok ? '已复制图片画面到剪贴板（可直接粘贴到 PS/PPT/微信）' : res.error || '复制图片失败',
+                      res.ok ? '已复制图片画面到剪贴板' : res.error || '复制图片失败',
                       res.ok ? 'success' : 'error'
                     )
                   }}
@@ -934,13 +1107,13 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                 onMouseEnter={scheduleCloseGroupMenu}
                 onClick={async () => {
                   await window.api.system.copyPath(contextMenu.asset.filePath)
-                  showToast('已复制文件完整路径', 'success')
+                  showToast('已复制文件路径', 'success')
                   setContextMenu(null)
                 }}
                 className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
               >
                 <Copy className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                <span>复制物理路径</span>
+                <span>复制文件路径</span>
               </button>
 
               {contextTargetAssets.length >= 2 &&
@@ -961,8 +1134,8 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                     <Columns2 className="w-4 h-4" />
                     <span>
                       {contextTargetAssets[0].mediaType === 'video'
-                        ? `视频并排 / 卷帘对比 (${contextTargetAssets.length} 路)`
-                        : `图片并排 / 卷帘对比 (${contextTargetAssets.length} 张)`}
+                        ? `视频对比 (${contextTargetAssets.length} 个)`
+                        : `图片对比 (${contextTargetAssets.length} 张)`}
                     </span>
                   </button>
                 )}
@@ -1102,14 +1275,14 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                     const ok = await confirm({
                       title:
                         targetNoteIds.length === 1
-                          ? '删除备注'
-                          : `批量删除备注（${targetNoteIds.length} 项）`,
+                          ? '清空备注'
+                          : `批量清空备注（${targetNoteIds.length} 项）`,
                       message:
                         targetNoteIds.length === 1
-                          ? `确定清空「${notedContextAssets[0].fileName}」的备注内容吗？`
-                          : `确定清空所选 ${targetNoteIds.length} 个素材的备注内容吗？`,
-                      detail: '清空后备注无法自动恢复，不会影响原始媒体文件。',
-                      confirmText: '确认删除',
+                          ? `确定清空「${notedContextAssets[0].fileName}」的备注吗？`
+                          : `确定清空所选 ${targetNoteIds.length} 个素材的备注吗？`,
+                      detail: '清空后无法恢复，但不会影响硬盘原文件。',
+                      confirmText: '确认清空',
                       variant: 'warning'
                     })
                     if (!ok) return
@@ -1122,7 +1295,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                 >
                   <Eraser className="w-4 h-4 shrink-0" />
                   <span>
-                    {notedContextAssets.length === 1 ? '删除备注' : `删除 ${notedContextAssets.length} 个备注`}
+                    {notedContextAssets.length === 1 ? '清空备注' : `清空 ${notedContextAssets.length} 个备注`}
                   </span>
                 </button>
               )}
@@ -1136,7 +1309,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                   onClick={async () => {
                     const targetIds = getContextTargetIds(contextMenu.asset)
                     await window.api.assets.setStatus(targetIds, 'active')
-                    showToast(`已取消隐藏，恢复显示 ${targetIds.length} 项`, 'success')
+                    showToast(`已恢复显示 ${targetIds.length} 项`, 'success')
                     setContextMenu(null)
                     await refreshAll()
                   }}
@@ -1144,7 +1317,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                   style={{ color: 'var(--accent)' }}
                 >
                   <Eye className="w-4 h-4" />
-                  <span>取消隐藏（恢复显示）</span>
+                  <span>取消隐藏并恢复显示</span>
                 </button>
               ) : (
                 <button
@@ -1153,14 +1326,14 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                   onClick={async () => {
                     const targetIds = getContextTargetIds(contextMenu.asset)
                     await window.api.assets.setStatus(targetIds, 'hidden')
-                    showToast(`已从库中隐藏 ${targetIds.length} 项（可在左侧「已隐藏」恢复）`)
+                    showToast(`已从素材库隐藏 ${targetIds.length} 项（可在左侧「已隐藏」中恢复）`)
                     setContextMenu(null)
                     await refreshAll()
                   }}
                   className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
                 >
                   <EyeOff className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                  <span>从库中隐藏（保留原文件）</span>
+                  <span>从素材库隐藏</span>
                 </button>
               )}
 
@@ -1171,22 +1344,22 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                   const targetIds = getContextTargetIds(contextMenu.asset)
                   setContextMenu(null)
                   const ok = await confirm({
-                    title: `移至系统回收站（${targetIds.length} 项）`,
-                    message: `确定将选中的 ${targetIds.length} 个本地原文件移至 Windows 回收站吗？`,
-                    detail: '此操作会移动硬盘上的实际文件至系统回收站，可从回收站恢复。',
+                    title: `移至回收站（${targetIds.length} 项）`,
+                    message: `确定将选中的 ${targetIds.length} 个文件移至系统回收站吗？`,
+                    detail: '硬盘上的原文件将被移至系统回收站，可随时从回收站还原。',
                     confirmText: '移至回收站',
                     variant: 'danger'
                   })
                   if (!ok) return
                   const res = await window.api.assets.moveToTrash(targetIds)
-                  showToast(`已移至回收站 ${res.trashed} 项`, res.failed.length > 0 ? 'error' : 'info')
+                  showToast(`已将 ${res.trashed} 项移至回收站`, res.failed.length > 0 ? 'error' : 'info')
                   await refreshAll()
                 }}
                 className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-red-500/15 cursor-pointer text-left"
                 style={{ color: 'var(--danger)' }}
               >
                 <Trash2 className="w-4 h-4" />
-                <span>移至系统回收站...</span>
+                <span>移至回收站...</span>
               </button>
             </div>
 

@@ -367,7 +367,7 @@ function ensureAppTray(): void {
       click: () => showAndFocusMainWindow()
     },
     {
-      label: '立即同步索引目录',
+      label: '立即扫描更新',
       click: () => {
         indexScanner.scanSource().catch(() => undefined)
       }
@@ -504,6 +504,15 @@ function createMainWindow(opts?: { forceShow?: boolean }): BrowserWindow {
     win.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
     win.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+
+  if (!launchedHidden) {
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.show()
+        win.focus()
+      }
+    })
   }
 
   mainWindowRef = win

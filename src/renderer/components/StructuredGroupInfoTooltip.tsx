@@ -38,7 +38,7 @@ export const StructuredGroupInfoTooltip: React.FC<StructuredGroupInfoTooltipProp
         onFocus={handleOpen}
         onBlur={() => setPos(null)}
         onClick={(e) => e.stopPropagation()}
-        aria-label="自定义分组与本地文件夹说明"
+        aria-label="分组与本地文件夹说明"
         className={`inline-flex items-center justify-center w-5 h-5 rounded-full hover:bg-[var(--bg-hover)] transition-colors cursor-help shrink-0 ${className}`}
         style={{ color: syncEnabled ? 'var(--accent)' : 'var(--text-muted)' }}
       >
@@ -59,13 +59,12 @@ export const StructuredGroupInfoTooltip: React.FC<StructuredGroupInfoTooltipProp
           >
             <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
               <FolderSync className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-              <span>自定义分组与本地文件夹说明</span>
+              <span>分组与本地文件夹说明</span>
             </div>
             <p>
-              自定义分组默认<strong style={{ color: 'var(--text-primary)' }}>不会</strong>改变硬盘上的本地文件夹结构。
-              如需让通过「结构化转换」生成的自定义分组同步修改本地文件夹结构，可前往{' '}
-              <strong style={{ color: 'var(--accent)' }}>设置 → 索引目录源</strong>{' '}
-              开启对应开关（仅限结构化分组生效）。
+              通过「按目录生成分组」创建的分组，默认<strong style={{ color: 'var(--text-primary)' }}>不会</strong>修改硬盘上的文件夹结构。如需同步修改本地文件夹，可前往{' '}
+              <strong style={{ color: 'var(--accent)' }}>设置 → 文件夹与分组</strong>{' '}
+              开启对应开关。
             </p>
             <div
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[0.7rem] font-medium"
@@ -79,7 +78,7 @@ export const StructuredGroupInfoTooltip: React.FC<StructuredGroupInfoTooltipProp
                 style={{ backgroundColor: syncEnabled ? 'var(--warning)' : 'var(--text-muted)' }}
               />
               <span>
-                {syncEnabled ? '当前已开启：结构化分组同步本地文件夹' : '当前默认：仅保存在软件索引库，不改本地目录'}
+                {syncEnabled ? '已开启：目录结构分组同步本地文件夹' : '当前默认：仅保存在软件内，不改本地目录'}
               </span>
             </div>
           </div>,

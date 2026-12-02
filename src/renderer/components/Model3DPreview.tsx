@@ -659,7 +659,7 @@ export const Model3DPreview: React.FC<Model3DPreviewProps> = ({
             disabled={capturingThumb}
             onClick={handleCaptureCurrentAsThumb}
             className="h-7 px-2.5 rounded-md text-xs flex items-center gap-1 hover:bg-white/12 disabled:opacity-50 cursor-pointer text-sky-300"
-            title="将当前调整好的模型视角保存为卡片缩略图（存入 thumbs/models）"
+            title="将当前模型视角保存为卡片封面"
           >
             <Camera className="w-3.5 h-3.5" />
             <span>{capturingThumb ? '保存中...' : '设为封面'}</span>

@@ -33,6 +33,7 @@ const COLOR_PRESETS = [
 const SORT_OPTIONS: Array<{ value: SortField; label: string }> = [
   { value: 'modified_at', label: '修改时间' },
   { value: 'created_at', label: '创建时间' },
+  { value: 'indexed_at', label: '导入时间' },
   { value: 'name', label: '名称' },
   { value: 'file_size', label: '文件大小' }
 ]
@@ -42,10 +43,10 @@ const ASPECT_OPTIONS: GridAspectRatio[] = ['4:3', '1:1', '16:9']
 const SMART_VIEW_TITLES = {
   all: '全部素材',
   favorites: '我的收藏',
-  ungrouped: '未分类素材',
+  ungrouped: '未分类',
   recent: '最近添加',
-  missing: '离线 / 失效文件',
-  hidden: '已隐藏素材'
+  missing: '离线 / 失效',
+  hidden: '已隐藏'
 }
 
 export const TopToolbar: React.FC = () => {
@@ -65,8 +66,10 @@ export const TopToolbar: React.FC = () => {
     setHasNoteOnly,
     setColorHex,
     clearAdvancedFilters,
-    groupId,
-    rootId,
+    groupIds,
+    rootIds,
+    clearGroupIds,
+    clearRootIds,
     groups,
     sources,
     stats,
@@ -100,8 +103,10 @@ export const TopToolbar: React.FC = () => {
       setHasNoteOnly: s.setHasNoteOnly,
       setColorHex: s.setColorHex,
       clearAdvancedFilters: s.clearAdvancedFilters,
-      groupId: s.groupId,
-      rootId: s.rootId,
+      groupIds: s.groupIds,
+      rootIds: s.rootIds,
+      clearGroupIds: s.clearGroupIds,
+      clearRootIds: s.clearRootIds,
       groups: s.groups,
       sources: s.sources,
       stats: s.stats,
@@ -140,16 +145,26 @@ export const TopToolbar: React.FC = () => {
   const flatGroups = useMemo(() => flattenGroupTree(groups), [groups])
 
   const contextTitle = useMemo(() => {
-    if (groupId != null) {
-      const found = flatGroups.find((g) => g.id === groupId)
-      return found ? found.fullPath : '分组'
+    if (groupIds.length > 0) {
+      const names = groupIds
+        .map((gid) => flatGroups.find((g) => g.id === gid))
+        .filter((g): g is NonNullable<typeof g> => Boolean(g))
+      if (names.length === 1) return names[0].fullPath
+      if (names.length === 2) return `${names[0].name} + ${names[1].name}`
+      if (names.length > 2) return `${names[0].name} 等 ${names.length} 个分组`
+      return '分组'
     }
-    if (rootId != null) {
-      const found = sources.find((s) => s.id === rootId)
-      return found ? found.alias : '目录源'
+    if (rootIds.length > 0) {
+      const names = rootIds
+        .map((rid) => sources.find((s) => s.id === rid))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s))
+      if (names.length === 1) return names[0].alias
+      if (names.length === 2) return `${names[0].alias} + ${names[1].alias}`
+      if (names.length > 2) return `${names[0].alias} 等 ${names.length} 个文件夹`
+      return '素材文件夹'
     }
     return SMART_VIEW_TITLES[smartView]
-  }, [groupId, rootId, smartView, flatGroups, sources])
+  }, [groupIds, rootIds, smartView, flatGroups, sources])
 
   const activeAdvancedCount =
     (extensions.length > 0 ? 1 : 0) +
@@ -202,6 +217,38 @@ export const TopToolbar: React.FC = () => {
           <h2 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
             {contextTitle}
           </h2>
+          {groupIds.length > 1 && (
+            <button
+              type="button"
+              onClick={clearGroupIds}
+              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border cursor-pointer hover:bg-[var(--bg-hover)] shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--accent)',
+                color: 'var(--accent)'
+              }}
+              title="点击清除多选分组"
+            >
+              <span>已选 {groupIds.length} 分组</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
+          {rootIds.length > 1 && (
+            <button
+              type="button"
+              onClick={clearRootIds}
+              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border cursor-pointer hover:bg-[var(--bg-hover)] shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--accent)',
+                color: 'var(--accent)'
+              }}
+              title="点击清除多选文件夹"
+            >
+              <span>已选 {rootIds.length} 文件夹</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
           {mediaTypes.length > 0 && (
             <span
               className="text-xs px-2 py-0.5 rounded-full shrink-0"
@@ -268,7 +315,7 @@ export const TopToolbar: React.FC = () => {
               style={{ backgroundColor: 'var(--accent-solid)' }}
               title={
                 comparableTarget.type === 'video'
-                  ? '进入多路视频并排同步 / 卷帘对比模式（快捷键 C）'
+                  ? '进入多视频并排 / 卷帘对比模式（快捷键 C）'
                   : '进入多图并排 / 卷帘对比模式（快捷键 C）'
               }
             >
@@ -369,7 +416,7 @@ export const TopToolbar: React.FC = () => {
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)'
               }}
-              title="切换填充方式：裁剪填满 / 完整留白"
+              title="切换填充方式：裁剪填满 / 完整显示"
             >
               {gridFitMode === 'cover' ? '填满' : '完整'}
             </button>
@@ -510,7 +557,7 @@ export const TopToolbar: React.FC = () => {
 
             {/* File Size Filter */}
             <div className="flex items-center gap-1">
-              <span style={{ color: 'var(--text-muted)' }}>体积：</span>
+              <span style={{ color: 'var(--text-muted)' }}>大小：</span>
               {(
                 [
                   { id: 'all', label: '不限' },

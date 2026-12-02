@@ -293,13 +293,13 @@ export const UpdateModal: React.FC = () => {
                     style={{ backgroundColor: 'rgba(52, 211, 153, 0.16)', color: 'var(--success)' }}
                   >
                     <ShieldCheck className="w-3 h-3" />
-                    SHA-256 已校验
+                    文件校验通过
                   </span>
                 )}
               </div>
               {updateState.download.kind === 'portable' && (
                 <div className="leading-relaxed pl-6" style={{ color: 'var(--text-secondary)' }}>
-                  便携版提示：请关闭 PrismVault 后将下载的压缩包解压覆盖程序目录，原有索引与备注完整保留。
+                  便携版升级：请关闭软件后将压缩包解压覆盖程序目录，分组与备注数据会自动保留。
                 </div>
               )}
             </div>
@@ -350,7 +350,7 @@ export const UpdateModal: React.FC = () => {
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span>网页下载</span>
+              <span>浏览器下载</span>
             </button>
 
             {updateState.status === 'downloaded' && updateState.download ? (
@@ -363,7 +363,7 @@ export const UpdateModal: React.FC = () => {
                     style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
                   >
                     <FolderOpen className="w-3.5 h-3.5" />
-                    <span>打开位置</span>
+                    <span>打开所在目录</span>
                   </button>
                 )}
                 <button
@@ -416,7 +416,7 @@ export const UpdateModal: React.FC = () => {
                     className="h-9 px-3 rounded-md border text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
                     style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
                   >
-                    改下{release.recommendedAsset.kind === 'installer' ? '便携版' : '安装版'}
+                    切换下载{release.recommendedAsset.kind === 'installer' ? '便携版' : '安装版'}
                   </button>
                 )}
                 {release.recommendedAsset && (
@@ -562,7 +562,7 @@ export const WhatsNewModal: React.FC = () => {
           }}
         >
           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            关闭后当前版本不再弹出，直到下次升级至新版本
+            关闭后本版本不再弹出
           </span>
           <button
             type="button"
@@ -570,7 +570,7 @@ export const WhatsNewModal: React.FC = () => {
             className="h-9 px-5 rounded-md text-xs font-medium text-white cursor-pointer hover:opacity-95 shrink-0"
             style={{ backgroundColor: 'var(--accent-solid)' }}
           >
-            我知道了，开始使用
+            我知道了
           </button>
         </div>
       </div>

@@ -708,7 +708,7 @@ export const InlinePreview: React.FC = () => {
       }
       const res = await window.api.system.copyFilesToClipboard([asset.filePath], 'image')
       showToast(
-        res.ok ? '已复制图片画面到剪贴板（可直接粘贴到 PS / PPT / 微信）' : res.error || '复制图片失败',
+        res.ok ? '已复制图片画面到剪贴板' : res.error || '复制图片失败',
         res.ok ? 'success' : 'error'
       )
       return
@@ -719,7 +719,7 @@ export const InlinePreview: React.FC = () => {
     }
     const res = await window.api.system.copyFilesToClipboard([asset.filePath], 'file')
     showToast(
-      res.ok ? '已复制文件到剪贴板（可粘贴到微信 / 资源管理器 / 软件）' : res.error || '复制文件失败',
+      res.ok ? '已复制文件到剪贴板' : res.error || '复制文件失败',
       res.ok ? 'success' : 'error'
     )
   }, [asset, showToast])
@@ -839,9 +839,9 @@ export const InlinePreview: React.FC = () => {
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
             >
               <AlertCircle className="w-10 h-10 mx-auto text-amber-400" />
-              <div className="text-sm font-semibold">当前视频编码无法直接在内置播放器解码</div>
+              <div className="text-sm font-semibold">暂不支持直接播放此视频格式</div>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                该格式 ({asset.ext.toUpperCase()}) 需要系统本地播放器解码。你可以一键使用系统默认播放器打开。
+                {asset.ext.toUpperCase()} 格式需要使用系统本地播放器打开观看。
               </p>
               <button
                 type="button"
@@ -849,7 +849,7 @@ export const InlinePreview: React.FC = () => {
                 className="h-9 px-4 rounded-md text-xs font-medium text-white cursor-pointer"
                 style={{ backgroundColor: 'var(--accent-solid)' }}
               >
-                用系统默认播放器打开
+                用默认播放器打开
               </button>
             </div>
           ) : (
@@ -930,7 +930,7 @@ export const InlinePreview: React.FC = () => {
                 color: 'var(--warning)'
               }}
             >
-              该文件体积较大（{formatFileSize(textData.totalBytes)}），当前仅内嵌显示前 512 KB 内容。
+              文件较大（{formatFileSize(textData.totalBytes)}），当前仅预览前 512 KB 内容。
             </div>
           )}
           <div className="flex-1 overflow-y-auto px-7 py-6 select-text">
@@ -964,7 +964,7 @@ export const InlinePreview: React.FC = () => {
             <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
               <RefreshCw className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
               <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                正在加载 CAD 预览引擎...
+                正在加载 CAD 图纸预览...
               </div>
             </div>
           }
@@ -986,7 +986,7 @@ export const InlinePreview: React.FC = () => {
             <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
               <RefreshCw className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
               <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                正在加载 3D 渲染引擎...
+                正在加载 3D 模型预览...
               </div>
             </div>
           }
@@ -1123,7 +1123,7 @@ export const InlinePreview: React.FC = () => {
                   borderColor: eyedropperActive ? 'var(--accent)' : 'var(--border-subtle)',
                   color: eyedropperActive ? 'var(--accent)' : 'var(--text-secondary)'
                 }}
-                title="像素吸管取色器 (快捷键 I)"
+                title="吸管取色 (快捷键 I)"
               >
                 <Pipette className="w-3.5 h-3.5" />
                 <span className="hidden xl:inline">{eyedropperActive ? '取色中' : '取色'}</span>
@@ -1181,7 +1181,7 @@ export const InlinePreview: React.FC = () => {
                 onClick={() => imageControlRef.current?.resetFit()}
                 className="h-7 px-2 rounded text-xs font-mono tabular-nums hover:bg-[var(--bg-hover)] cursor-pointer"
                 style={{ color: isFitScale ? 'var(--accent)' : 'var(--text-primary)' }}
-                title="还原适应屏幕大小 (0 或双击图片)"
+                title="适应窗口 (0 或双击图片)"
               >
                 {isFitScale ? '适应' : `${Math.round(zoomScale * 100)}%`}
               </button>
@@ -1230,7 +1230,7 @@ export const InlinePreview: React.FC = () => {
                     }
                     className="h-7 px-2 rounded text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
                     style={{ color: 'var(--accent)' }}
-                    title="检测到 Alpha 透明通道：点击切换透明底色（棋盘格 / 深色 / 浅色）"
+                    title="检测到透明背景：点击切换底色（棋盘格 / 深色 / 浅色）"
                   >
                     <span
                       className={`w-3.5 h-3.5 rounded-[3px] shrink-0 ${
@@ -1314,7 +1314,7 @@ export const InlinePreview: React.FC = () => {
             onClick={() => window.api.system.openExternal(asset.filePath)}
             className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-            title="用系统默认软件打开"
+            title="用默认软件打开"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             <span className="hidden xl:inline">系统打开</span>

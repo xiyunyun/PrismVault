@@ -42,8 +42,12 @@ const api: XiyunApi = {
     reorder: (id, targetParentId, orderedSiblingIds) =>
       ipcRenderer.invoke('groups:reorder', id, targetParentId, orderedSiblingIds),
     delete: (id) => ipcRenderer.invoke('groups:delete', id),
-    assignAssets: (assetIds, groupIds) => ipcRenderer.invoke('groups:assignAssets', assetIds, groupIds),
-    unassignAssets: (assetIds, groupIds) => ipcRenderer.invoke('groups:unassignAssets', assetIds, groupIds)
+    assignAssets: (assetIds, groupIds, opts) => ipcRenderer.invoke('groups:assignAssets', assetIds, groupIds, opts),
+    unassignAssets: (assetIds, groupIds) => ipcRenderer.invoke('groups:unassignAssets', assetIds, groupIds),
+    pickPhysicalBaseDir: () => ipcRenderer.invoke('groups:pickPhysicalBaseDir'),
+    convertToPhysical: (opts) => ipcRenderer.invoke('groups:convertToPhysical', opts),
+    getPreviewThumbs: (groupIds, limitPerGroup) =>
+      ipcRenderer.invoke('groups:getPreviewThumbs', groupIds, limitPerGroup)
   },
   settings: {
     getAll: () => ipcRenderer.invoke('settings:getAll'),
@@ -82,8 +86,8 @@ const api: XiyunApi = {
     openReleasesPage: () => ipcRenderer.invoke('updater:openReleasesPage')
   },
   clipboard: {
-    inspect: () => ipcRenderer.invoke('clipboard:inspect'),
-    inspectPaths: (paths) => ipcRenderer.invoke('clipboard:inspectPaths', paths),
+    inspect: (targetGroupId) => ipcRenderer.invoke('clipboard:inspect', targetGroupId),
+    inspectPaths: (paths, targetGroupId) => ipcRenderer.invoke('clipboard:inspectPaths', paths, targetGroupId),
     commitImport: (opts) => ipcRenderer.invoke('clipboard:commitImport', opts),
     getStats: () => ipcRenderer.invoke('clipboard:getStats'),
     pickAndMoveDir: () => ipcRenderer.invoke('clipboard:pickAndMoveDir'),

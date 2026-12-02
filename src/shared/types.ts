@@ -2,7 +2,7 @@ import type { MediaType } from './mediaTypes'
 
 export type AssetStatus = 'active' | 'missing' | 'hidden'
 export type SmartView = 'all' | 'favorites' | 'ungrouped' | 'recent' | 'missing' | 'hidden'
-export type SortField = 'name' | 'created_at' | 'modified_at' | 'file_size'
+export type SortField = 'name' | 'created_at' | 'modified_at' | 'indexed_at' | 'file_size'
 export type SortOrder = 'asc' | 'desc'
 export type ViewMode = 'waterfall' | 'grid'
 export type GridAspectRatio = '4:3' | '1:1' | '16:9'
@@ -11,6 +11,9 @@ export type BackdropStyle = 'aurora' | 'mica' | 'pastel' | 'solid'
 export type AspectFilter = 'all' | 'landscape' | 'portrait' | 'square'
 export type FileSizeFilter = 'all' | 'small' | 'medium' | 'large'
 export type ClipboardRemoveAction = 'ask' | 'keep_files' | 'trash_files'
+export type GroupDragDropPolicy = 'ask' | 'move' | 'copy'
+export type CustomGroupCreationMode = 'ask' | 'virtual' | 'physical'
+export type GroupKind = 'structured' | 'custom_physical' | 'virtual'
 
 export interface AssetExtraMeta {
   fps?: number
@@ -125,6 +128,20 @@ export interface ConvertSourceToGroupsResult {
   error?: string
 }
 
+export interface PickedPhysicalBaseDir {
+  pickedDir: string
+  resolvedBaseDir: string
+  isDriveRoot: boolean
+}
+
+export interface ConvertGroupToPhysicalResult {
+  ok: boolean
+  rootDir: string
+  foldersCreated: number
+  filesProcessed: number
+  error?: string
+}
+
 export interface Asset {
   id: number
   rootId: number
@@ -161,6 +178,7 @@ export interface GroupFlat {
   assetCount: number
   sourceRootId?: number | null
   linkedDirPath?: string | null
+  groupKind?: GroupKind
 }
 
 export interface GroupNode extends GroupFlat {
@@ -168,12 +186,21 @@ export interface GroupNode extends GroupFlat {
   children: GroupNode[]
 }
 
+export interface GroupPreviewThumb {
+  assetId: number
+  thumbPath: string | null
+  mediaType: MediaType
+  fileName: string
+}
+
 export interface AssetQueryFilter {
   smartView: SmartView
   mediaTypes: MediaType[]
   groupId: number | null
+  groupIds?: number[]
   includeSubgroups?: boolean
   rootId: number | null
+  rootIds?: number[]
   search: string
   sortField: SortField
   sortOrder: SortOrder
@@ -261,6 +288,9 @@ export interface AppSettings {
   deleteThumbsOnRemoveSource: boolean
   syncStructuredGroupsToDisk: boolean
   structuredGroupSyncNoticeSeen: boolean
+  groupDragDropPolicy: GroupDragDropPolicy
+  customGroupCreationMode: CustomGroupCreationMode
+  customPhysicalGroupBaseDir: string
   lastSeenVersion: string
 }
 
@@ -502,12 +532,32 @@ export interface XiyunApi {
   }
   groups: {
     listTree: () => Promise<GroupNode[]>
-    create: (data: { name: string; parentId?: number | null; color?: string }) => Promise<GroupFlat>
+    create: (data: {
+      name: string
+      parentId?: number | null
+      color?: string
+      storageMode?: 'virtual' | 'physical'
+      physicalBaseDir?: string
+    }) => Promise<GroupFlat>
     update: (id: number, patch: { name?: string; parentId?: number | null; color?: string; sortOrder?: number }) => Promise<GroupFlat>
     reorder: (id: number, targetParentId: number | null, orderedSiblingIds: number[]) => Promise<void>
     delete: (id: number) => Promise<void>
-    assignAssets: (assetIds: number[], groupIds: number[]) => Promise<void>
+    assignAssets: (
+      assetIds: number[],
+      groupIds: number[],
+      opts?: { mode?: 'move' | 'copy'; sourceGroupId?: number | null }
+    ) => Promise<void>
     unassignAssets: (assetIds: number[], groupIds: number[]) => Promise<void>
+    pickPhysicalBaseDir: () => Promise<PickedPhysicalBaseDir | null>
+    convertToPhysical: (opts: {
+      groupId: number
+      baseDir: string
+      fileAction: 'copy' | 'move'
+    }) => Promise<ConvertGroupToPhysicalResult>
+    getPreviewThumbs: (
+      groupIds: number[],
+      limitPerGroup?: number
+    ) => Promise<Record<number, GroupPreviewThumb[]>>
   }
   settings: {
     getAll: () => Promise<AppSettings>
@@ -545,8 +595,8 @@ export interface XiyunApi {
     openReleasesPage: () => Promise<void>
   }
   clipboard: {
-    inspect: () => Promise<ClipboardInspectResult>
-    inspectPaths: (paths: string[]) => Promise<ClipboardInspectResult>
+    inspect: (targetGroupId?: number | null) => Promise<ClipboardInspectResult>
+    inspectPaths: (paths: string[], targetGroupId?: number | null) => Promise<ClipboardInspectResult>
     commitImport: (opts: {
       targetGroupId?: number | null
       filePaths?: string[]

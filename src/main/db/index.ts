@@ -160,7 +160,8 @@ export function initDatabase(): DatabaseSync {
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       source_root_id INTEGER REFERENCES source_roots(id) ON DELETE SET NULL,
-      linked_dir_path TEXT
+      linked_dir_path TEXT,
+      group_kind TEXT NOT NULL DEFAULT 'virtual'
     );
 
     CREATE TABLE IF NOT EXISTS asset_groups (
@@ -290,6 +291,128 @@ export function initDatabase(): DatabaseSync {
     }
     if (!gColNames.has('linked_dir_path')) {
       db.exec(`ALTER TABLE groups ADD COLUMN linked_dir_path TEXT;`)
+    }
+    if (!gColNames.has('group_kind')) {
+      db.exec(`ALTER TABLE groups ADD COLUMN group_kind TEXT NOT NULL DEFAULT 'virtual';`)
+      db.exec(`UPDATE groups SET group_kind = 'structured' WHERE linked_dir_path IS NOT NULL;`)
+    }
+
+    // Backfill legacy structured & Eagle-migrated groups created before v0.8.0/v0.9.0
+    // so they are accurately categorized under 'structured' (索引结构目录) with linked_dir_path restored.
+    try {
+      const roots = db.prepare(`SELECT id, path, alias FROM source_roots`).all() as Array<{
+        id: number
+        path: string
+        alias: string
+      }>
+      if (roots.length > 0) {
+        const rootByNormName = new Map<string, { id: number; path: string; alias: string }>()
+        const rootById = new Map<number, { id: number; path: string; alias: string }>()
+        for (const r of roots) {
+          rootById.set(Number(r.id), { id: Number(r.id), path: r.path, alias: r.alias })
+          const strippedAlias = r.alias.replace(/\s*\([A-Za-z]:\)\s*$/, '').trim().toLowerCase()
+          const baseName = path.basename(r.path).trim().toLowerCase()
+          if (strippedAlias && !rootByNormName.has(strippedAlias)) rootByNormName.set(strippedAlias, r)
+          if (baseName && !rootByNormName.has(baseName)) rootByNormName.set(baseName, r)
+        }
+
+        const topVirtualGroups = db
+          .prepare(
+            `SELECT id, name, source_root_id, linked_dir_path
+             FROM groups
+             WHERE parent_id IS NULL AND group_kind = 'virtual'`
+          )
+          .all() as Array<{
+          id: number
+          name: string
+          source_root_id: number | null
+          linked_dir_path: string | null
+        }>
+
+        const sanitizeSeg = (s: string) =>
+          s
+            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+            .replace(/[. ]+$/, '')
+            .trim() || '未命名'
+
+        const getChildrenStmt = db.prepare(`SELECT id, name, linked_dir_path FROM groups WHERE parent_id = ?`)
+        const updateGroupStmt = db.prepare(
+          `UPDATE groups SET group_kind = 'structured', source_root_id = ?, linked_dir_path = ? WHERE id = ?`
+        )
+
+        const markSubtreeStructured = (groupId: number, rootId: number, dirPath: string) => {
+          updateGroupStmt.run(rootId, dirPath, groupId)
+          const children = getChildrenStmt.all(groupId) as Array<{
+            id: number
+            name: string
+            linked_dir_path: string | null
+          }>
+          for (const child of children) {
+            const rawCandidate = path.join(dirPath, child.name)
+            const sanitizedCandidate = path.join(dirPath, sanitizeSeg(child.name))
+            const nextDir =
+              child.linked_dir_path ||
+              (fs.existsSync(rawCandidate)
+                ? rawCandidate
+                : fs.existsSync(sanitizedCandidate)
+                  ? sanitizedCandidate
+                  : rawCandidate)
+            markSubtreeStructured(Number(child.id), rootId, nextDir)
+          }
+        }
+
+        for (const g of topVirtualGroups) {
+          const gid = Number(g.id)
+          let matchedRoot =
+            g.source_root_id != null
+              ? rootById.get(Number(g.source_root_id))
+              : rootByNormName.get(g.name.trim().toLowerCase())
+
+          // Fallback for Eagle libraries whose target folder name differs from library name:
+          // if group has children and its subtree's assets belong overwhelmingly to one root that contains matching child dir(s)
+          if (!matchedRoot) {
+            const directChildren = getChildrenStmt.all(gid) as Array<{ id: number; name: string }>
+            if (directChildren.length > 0) {
+              const rootHit = db
+                .prepare(
+                  `WITH RECURSIVE tree(id) AS (
+                     SELECT ?
+                     UNION ALL
+                     SELECT c.id FROM groups c JOIN tree t ON c.parent_id = t.id
+                   )
+                   SELECT a.root_id AS root_id, COUNT(*) AS cnt
+                   FROM asset_groups ag
+                   JOIN assets a ON a.id = ag.asset_id
+                   WHERE ag.group_id IN (SELECT id FROM tree)
+                   GROUP BY a.root_id
+                   ORDER BY cnt DESC
+                   LIMIT 2`
+                )
+                .all(gid) as Array<{ root_id: number; cnt: number }>
+
+              if (rootHit.length === 1 && Number(rootHit[0].cnt) > 0) {
+                const candidate = rootById.get(Number(rootHit[0].root_id))
+                if (candidate && fs.existsSync(candidate.path)) {
+                  const hasMatchingSubdir = directChildren.some(
+                    (c) =>
+                      fs.existsSync(path.join(candidate.path, c.name)) ||
+                      fs.existsSync(path.join(candidate.path, sanitizeSeg(c.name)))
+                  )
+                  if (hasMatchingSubdir) {
+                    matchedRoot = candidate
+                  }
+                }
+              }
+            }
+          }
+
+          if (matchedRoot) {
+            markSubtreeStructured(gid, Number(matchedRoot.id), g.linked_dir_path || path.resolve(matchedRoot.path))
+          }
+        }
+      }
+    } catch (repairErr) {
+      console.warn('[DB] structured groups backfill warning:', repairErr)
     }
   } catch (err) {
     console.warn('[DB] v0.8.0 groups column migration warning:', err)

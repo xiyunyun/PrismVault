@@ -292,7 +292,7 @@ export const ImageConvertModal: React.FC = () => {
                   透明区域填充底色
                 </div>
                 <div className="text-[0.7rem]" style={{ color: 'var(--text-muted)' }}>
-                  JPG 不支持透明通道，PNG / WebP / PSD 透明像素将自动平铺此底色
+                  JPG 不支持透明背景，透明区域将自动填充此颜色
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
@@ -336,7 +336,7 @@ export const ImageConvertModal: React.FC = () => {
             style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
           >
             <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-              保存位置（绝不覆盖原图，同名自动编号）
+              保存位置（同名自动编号，不覆盖原图）
             </div>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -350,7 +350,7 @@ export const ImageConvertModal: React.FC = () => {
                   color: outputMode === 'same_dir' ? 'var(--accent)' : 'var(--text-secondary)'
                 }}
               >
-                <span className="truncate">保存到原文件同目录（自动入库）</span>
+                <span className="truncate">保存到原文件夹（自动加入素材库）</span>
               </button>
               <button
                 type="button"
@@ -363,7 +363,7 @@ export const ImageConvertModal: React.FC = () => {
                   color: outputMode === 'custom_dir' ? 'var(--accent)' : 'var(--text-secondary)'
                 }}
               >
-                <span className="truncate">另存到自定义目录</span>
+                <span className="truncate">另存到指定文件夹</span>
               </button>
             </div>
 
@@ -408,7 +408,7 @@ export const ImageConvertModal: React.FC = () => {
                 onChange={(e) => setCopyMetadata(e.target.checked)}
                 className="w-4 h-4 accent-[var(--accent-solid)] cursor-pointer shrink-0"
               />
-              <span>自动入库时继承原图的分组、收藏与备注</span>
+              <span>同步保留原图的分组、收藏与备注</span>
             </label>
 
             <label className="flex items-start gap-2 text-xs cursor-pointer">
@@ -420,8 +420,8 @@ export const ImageConvertModal: React.FC = () => {
                 className="w-4 h-4 mt-0.5 accent-amber-500 cursor-pointer shrink-0"
               />
               <span style={{ color: trashOriginal ? 'var(--warning)' : 'var(--text-secondary)' }}>
-                转换成功后将原文件移至 Windows 回收站
-                {trashOriginal && '（仅在目标文件校验写盘成功后才移动原图，可从系统回收站还原）'}
+                转换成功后将原图移至系统回收站
+                {trashOriginal && '（仅在确认保存成功后才会移走原图，可从回收站还原）'}
               </span>
             </label>
           </div>

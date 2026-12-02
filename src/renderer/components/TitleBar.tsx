@@ -65,14 +65,14 @@ export const TitleBar: React.FC = () => {
 
   const handleScanAll = async () => {
     if (scanProgress.running) return
-    showToast('开始增量同步索引目录...')
+    showToast('正在扫描素材文件夹更新...')
     await window.api.sources.scan()
   }
 
   const handleAddSource = async () => {
     const added = await window.api.sources.pickAndAdd()
     if (added) {
-      showToast(`已挂载目录「${added.alias}」，正在后台索引...`, 'success')
+      showToast(`已添加文件夹「${added.alias}」，正在扫描素材...`, 'success')
       await refreshAll()
     }
   }
@@ -159,7 +159,7 @@ export const TitleBar: React.FC = () => {
             type="text"
             value={localSearch}
             onChange={(e) => setLocalSearch(e.target.value)}
-            placeholder="搜索文件名、备注内容或盘符路径..."
+            placeholder="搜索文件名、备注或路径..."
             className="flex-1 bg-transparent outline-none text-sm placeholder:text-[var(--text-muted)]"
             style={{ color: 'var(--text-primary)' }}
           />
@@ -186,10 +186,10 @@ export const TitleBar: React.FC = () => {
           onClick={handleAddSource}
           className="h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
           style={{ color: 'var(--text-secondary)' }}
-          title="挂载新的本地目录（不复制原文件）"
+          title="添加本地素材文件夹（不复制原文件）"
         >
           <FolderPlus className="w-4 h-4" />
-          <span className="hidden lg:inline">挂载目录</span>
+          <span className="hidden lg:inline">添加文件夹</span>
         </button>
 
         <button
@@ -198,10 +198,10 @@ export const TitleBar: React.FC = () => {
           disabled={scanProgress.running}
           className="h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-60 cursor-pointer transition-colors"
           style={{ color: 'var(--text-secondary)' }}
-          title="重新同步所有挂载目录"
+          title="重新扫描全部素材文件夹"
         >
           <RefreshCw className={`w-4 h-4 ${scanProgress.running ? 'animate-spin text-[var(--accent)]' : ''}`} />
-          <span className="hidden xl:inline">{scanProgress.running ? '扫描中' : '同步'}</span>
+          <span className="hidden xl:inline">{scanProgress.running ? '扫描中' : '扫描更新'}</span>
         </button>
 
         <button
@@ -222,7 +222,7 @@ export const TitleBar: React.FC = () => {
             backgroundColor: rightPanelOpen ? 'var(--bg-active)' : 'transparent',
             color: rightPanelOpen ? 'var(--accent)' : 'var(--text-secondary)'
           }}
-          title={rightPanelOpen ? '收起右侧信息与备注栏' : '展开右侧信息与备注栏'}
+          title={rightPanelOpen ? '收起右侧信息栏' : '展开右侧信息栏'}
         >
           <PanelRight className="w-4 h-4" />
         </button>

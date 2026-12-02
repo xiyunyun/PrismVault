@@ -12,6 +12,7 @@ import { RightInspector } from './components/RightInspector'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ClipboardSourceRemoveDialog } from './components/ClipboardSourceRemoveDialog'
 import { StructuredGroupNoticeDialog } from './components/StructuredGroupNoticeDialog'
+import { GroupDragDropDialog } from './components/GroupDragDropDialog'
 import { ImportConflictDialog } from './components/ImportConflictDialog'
 import { ImageConvertModal } from './components/ImageConvertModal'
 import { UpdateModal, WhatsNewModal } from './components/UpdateModal'
@@ -76,6 +77,7 @@ const MainWorkspaceApp: React.FC = () => {
     backdropMotion,
     groupId,
     groups,
+    syncStructuredGroupsToDisk,
     toast,
     showToast
   } = useLibraryStore(
@@ -100,6 +102,7 @@ const MainWorkspaceApp: React.FC = () => {
       backdropMotion: s.settings.backdropMotion,
       groupId: s.groupId,
       groups: s.groups,
+      syncStructuredGroupsToDisk: s.settings.syncStructuredGroupsToDisk,
       toast: s.toast,
       showToast: s.showToast
     }))
@@ -112,11 +115,22 @@ const MainWorkspaceApp: React.FC = () => {
   const importingRef = useRef(false)
   const resizingRef = useRef<'left' | 'right' | null>(null)
 
-  const activeGroupName = useMemo(() => {
+  const activeGroupInfo = useMemo(() => {
     if (groupId == null) return null
     const flat = flattenGroupTree(groups)
-    return flat.find((g) => g.id === groupId)?.fullPath ?? null
-  }, [groupId, groups])
+    const found = flat.find((g) => g.id === groupId)
+    if (!found) return null
+    const isPhysicalSync = Boolean(
+      found.linkedDirPath &&
+        (found.groupKind === 'custom_physical' ||
+          (found.groupKind === 'structured' && syncStructuredGroupsToDisk))
+    )
+    return {
+      fullPath: found.fullPath,
+      linkedDirPath: found.linkedDirPath || null,
+      isPhysicalSync
+    }
+  }, [groupId, groups, syncStructuredGroupsToDisk])
 
   /**
    * Unified import pipeline shared by BOTH external Drag-and-Drop AND Ctrl+V Clipboard paste:
@@ -135,23 +149,19 @@ const MainWorkspaceApp: React.FC = () => {
     const exceedsSize = clipboardMaxSizeMB > 0 && info.totalBytes > clipboardMaxSizeMB * 1024 * 1024
 
     if (exceedsCount || exceedsSize) {
-      let title = '确认批量导入'
       let message = ''
       if (exceedsCount && exceedsSize) {
-        title = `导入的文件超过 ${clipboardMaxFiles} 个且总大小超过 ${clipboardMaxSizeMB} MB`
-        message = `本次共有 ${info.fileCount} 个文件，总大小 ${formatFileSize(info.totalBytes)}，是否确定全部导入？`
+        message = `本次将导入 ${info.fileCount} 个文件（共 ${formatFileSize(info.totalBytes)}），超过了设置的提醒上限（${clipboardMaxFiles} 个 / ${clipboardMaxSizeMB} MB），确定全部导入吗？`
       } else if (exceedsCount) {
-        title = `导入的文件超过 ${clipboardMaxFiles} 个`
-        message = `本次共有 ${info.fileCount} 个文件（总大小 ${formatFileSize(info.totalBytes)}），是否确定全部导入？`
+        message = `本次将导入 ${info.fileCount} 个文件（共 ${formatFileSize(info.totalBytes)}），超过了 ${clipboardMaxFiles} 个的提醒上限，确定全部导入吗？`
       } else {
-        title = `导入的总大小超过 ${clipboardMaxSizeMB} MB`
-        message = `本次共有 ${info.fileCount} 个文件，总大小 ${formatFileSize(info.totalBytes)}，是否确定全部导入？`
+        message = `本次将导入 ${info.fileCount} 个文件（共 ${formatFileSize(info.totalBytes)}），超过了 ${clipboardMaxSizeMB} MB 的提醒上限，确定全部导入吗？`
       }
 
       const ok = await useLibraryStore.getState().confirm({
-        title,
+        title: '批量导入确认',
         message,
-        detail: '可在「设置 → 操作与交互」中自由调整单次导入的数量或大小提醒阈值。',
+        detail: '可在「设置 → 操作与交互」中调整单次导入的数量或大小提醒上限。',
         confirmText: '确定导入',
         variant: 'warning'
       })
@@ -251,9 +261,9 @@ const MainWorkspaceApp: React.FC = () => {
         const parts: string[] = []
         if (progress.added > 0) parts.push(`新增 ${progress.added}`)
         if (progress.updated > 0) parts.push(`更新 ${progress.updated}`)
-        if (progress.relinked > 0) parts.push(`自动重连 ${progress.relinked}`)
-        if (progress.missing > 0) parts.push(`离线 ${progress.missing}`)
-        showToast(parts.length > 0 ? `索引同步完成：${parts.join('，')}` : '索引同步完成，暂无变更', 'success')
+        if (progress.relinked > 0) parts.push(`找回 ${progress.relinked}`)
+        if (progress.missing > 0) parts.push(`离线/失效 ${progress.missing}`)
+        showToast(parts.length > 0 ? `扫描完成：${parts.join('，')}` : '扫描完成，暂无变更', 'success')
         scheduleRefresh()
       }
     })
@@ -323,6 +333,7 @@ const MainWorkspaceApp: React.FC = () => {
         state.confirmDialog != null ||
         state.clipboardRemoveDialog != null ||
         state.structuredGroupNoticeDialog != null ||
+        state.groupDragDropDialog != null ||
         state.importConflictDialog != null ||
         state.convertAssetIds.length > 0 ||
         state.updateModalOpen ||
@@ -338,9 +349,10 @@ const MainWorkspaceApp: React.FC = () => {
         if (!document.hasFocus() || importingRef.current) return
         e.preventDefault()
         importingRef.current = true
+        const activeGroupId = state.groupId
         ;(async () => {
           try {
-            const info = await window.api.clipboard.inspect()
+            const info = await window.api.clipboard.inspect(activeGroupId)
             await executeImportFlow(info, '剪贴板')
           } catch {
             useLibraryStore.getState().showToast('读取剪贴板内容失败', 'error')
@@ -365,9 +377,7 @@ const MainWorkspaceApp: React.FC = () => {
             .copyFilesToClipboard(paths, 'file')
             .then((res) => {
               state.showToast(
-                res.ok
-                  ? `已复制 ${paths.length} 个文件到剪贴板（可直接粘贴到微信 / 资源管理器 / 设计软件）`
-                  : res.error || '复制文件失败',
+                res.ok ? `已复制 ${paths.length} 个文件到剪贴板` : res.error || '复制文件失败',
                 res.ok ? 'success' : 'error'
               )
             })
@@ -467,7 +477,8 @@ const MainWorkspaceApp: React.FC = () => {
 
     importingRef.current = true
     try {
-      const info = await window.api.clipboard.inspectPaths(paths)
+      const activeGroupId = useLibraryStore.getState().groupId
+      const info = await window.api.clipboard.inspectPaths(paths, activeGroupId)
       await executeImportFlow(info, '拖放')
     } catch {
       useLibraryStore.getState().showToast('拖放导入文件失败', 'error')
@@ -592,17 +603,24 @@ const MainWorkspaceApp: React.FC = () => {
             <div className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
               松开鼠标即可导入文件
             </div>
-            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              {activeGroupName ? (
+            <div className="text-xs space-y-1" style={{ color: 'var(--text-secondary)' }}>
+              {activeGroupInfo ? (
                 <>
-                  将自动归入当前选中分组：
-                  <span className="font-semibold" style={{ color: 'var(--accent)' }}>
-                    「{activeGroupName}」
-                  </span>
+                  <div>
+                    {activeGroupInfo.isPhysicalSync ? '将直接保存到本地实体文件夹：' : '将自动归入当前选中分组：'}
+                    <span className="font-semibold" style={{ color: 'var(--accent)' }}>
+                      「{activeGroupInfo.fullPath}」
+                    </span>
+                  </div>
+                  {activeGroupInfo.isPhysicalSync && activeGroupInfo.linkedDirPath && (
+                    <div className="text-[11px] font-mono break-all opacity-80" style={{ color: 'var(--text-muted)' }}>
+                      {activeGroupInfo.linkedDirPath}
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
-                  当前未选中分组，导入后将自动放入
+                  当前未选中分组，导入后将保存至默认导入目录并放入
                   <span className="font-semibold" style={{ color: 'var(--accent)' }}>
                     「未分类」
                   </span>
@@ -621,6 +639,7 @@ const MainWorkspaceApp: React.FC = () => {
       <ConfirmDialog />
       <ClipboardSourceRemoveDialog />
       <StructuredGroupNoticeDialog />
+      <GroupDragDropDialog />
       <ImportConflictDialog />
       <ImageConvertModal />
 

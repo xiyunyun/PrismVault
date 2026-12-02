@@ -91,9 +91,9 @@ export const DuplicateFinderModal: React.FC = () => {
     const moreSuffix = removeItems.length > 4 ? `\n  • 等共 ${removeItems.length} 份文件` : ''
 
     const ok = await confirm({
-      title: `保留选中项，并清理其余 ${removeIds.length} 份副本`,
-      message: `确定保留当前选中的主文件，并将未选中的 ${removeIds.length} 份重复副本移至 Windows 回收站？`,
-      detail: `✓ 保留主文件：\n  ${keepItem?.filePath ?? keepItem?.fileName ?? '所选文件'}\n\n✕ 移入回收站（${removeIds.length} 份）：\n${previewRemovePaths}${moreSuffix}\n\n所有副本的分组、收藏与备注都会自动无损合并到保留文件中。`,
+      title: `保留所选文件，清理其余 ${removeIds.length} 份重复文件`,
+      message: `确定保留当前选中的文件，并将未选中的 ${removeIds.length} 份重复文件移至系统回收站吗？`,
+      detail: `✓ 保留文件：\n  ${keepItem?.filePath ?? keepItem?.fileName ?? '所选文件'}\n\n✕ 移入回收站（${removeIds.length} 份）：\n${previewRemovePaths}${moreSuffix}\n\n其余副本的分组、收藏与备注会自动合并到保留文件中。`,
       confirmText: '合并并移至回收站',
       variant: 'warning'
     })
@@ -120,7 +120,7 @@ export const DuplicateFinderModal: React.FC = () => {
     const ok = await confirm({
       title: `一键清理全部 ${summary.extraFiles} 份重复文件`,
       message: `将处理全部 ${summary.groupCount} 组重复文件，预计释放 ${formatFileSize(summary.reclaimableBytes)} 磁盘空间。`,
-      detail: '每组按当前选中的保留项保留 1 份，所有副本的分组、收藏与备注均自动无损合并，多余原文件移至 Windows 回收站。',
+      detail: '每组按当前选中项保留 1 份，其余副本的分组、收藏与备注会自动合并，多余文件移至系统回收站。',
       confirmText: '全部合并并移至回收站',
       variant: 'danger'
     })
@@ -174,10 +174,10 @@ export const DuplicateFinderModal: React.FC = () => {
             <CopyCheck className="w-5 h-5 shrink-0" style={{ color: 'var(--accent)' }} />
             <div className="min-w-0">
               <h3 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                跨盘符重复文件清理雷达
+                重复文件清理
               </h3>
               <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                基于内容指纹精准匹配跨盘重复副本，清理前自动无损合并所有分组、收藏与备注
+                按文件内容精准查找各文件夹中的重复文件，清理前自动合并分组、收藏与备注
               </p>
             </div>
           </div>
@@ -244,16 +244,16 @@ export const DuplicateFinderModal: React.FC = () => {
           {loading ? (
             <div className="h-full flex flex-col items-center justify-center gap-3 text-sm" style={{ color: 'var(--text-muted)' }}>
               <RefreshCw className="w-7 h-7 animate-spin" style={{ color: 'var(--accent)' }} />
-              <span>正在通过内容指纹检索跨盘重复文件...</span>
+              <span>正在比对文件内容，查找重复文件...</span>
             </div>
           ) : groups.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center gap-3 text-center">
               <CheckCircle2 className="w-12 h-12" style={{ color: 'var(--success)' }} />
               <div className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-                太棒了！当前资源库没有发现重复文件
+                素材库中没有发现重复文件
               </div>
               <p className="text-xs max-w-md" style={{ color: 'var(--text-muted)' }}>
-                所有已索引的跨盘素材均拥有唯一内容指纹，无需清理。
+                所有素材内容均为唯一，当前无需清理。
               </p>
             </div>
           ) : (

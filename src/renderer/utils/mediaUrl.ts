@@ -1,4 +1,4 @@
-import type { GroupNode } from '@shared/types'
+import type { GroupKind, GroupNode } from '@shared/types'
 
 export function getFileMediaUrl(assetId: number): string {
   return `xiyun-media://file/${assetId}`
@@ -36,6 +36,8 @@ export interface FlatGroupEntry {
   fullPath: string
   assetCount: number
   totalCount: number
+  linkedDirPath?: string | null
+  groupKind?: GroupKind
 }
 
 export function flattenGroupTree(nodes: GroupNode[], depth = 0, prefix = ''): FlatGroupEntry[] {
@@ -50,7 +52,9 @@ export function flattenGroupTree(nodes: GroupNode[], depth = 0, prefix = ''): Fl
       depth,
       fullPath,
       assetCount: n.assetCount,
-      totalCount: n.totalCount
+      totalCount: n.totalCount,
+      linkedDirPath: n.linkedDirPath,
+      groupKind: n.groupKind
     })
     if (n.children.length > 0) {
       result.push(...flattenGroupTree(n.children, depth + 1, fullPath))

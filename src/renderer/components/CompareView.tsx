@@ -371,10 +371,10 @@ export const CompareView: React.FC = () => {
                 borderColor: syncView ? 'var(--accent)' : 'var(--border-subtle)',
                 color: syncView ? 'var(--accent)' : 'var(--text-secondary)'
               }}
-              title={syncView ? '已开启同步视口（点击切换为每张独立缩放平移）' : '已切换为独立视口（可在各格单独滚轮缩放与拖拽）'}
+              title={syncView ? '已开启同步缩放（点击切换为各自独立缩放平移）' : '已切换为独立缩放（可在各格单独缩放与拖拽）'}
             >
               {syncView ? <Link2 className="w-3.5 h-3.5" /> : <Link2Off className="w-3.5 h-3.5" />}
-              <span>{syncView ? '同步视口' : '独立视口'}</span>
+              <span>{syncView ? '同步缩放' : '独立缩放'}</span>
             </button>
           )}
 

@@ -10,6 +10,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Clock,
+  Copy,
   CopyCheck,
   Edit2,
   EyeOff,
@@ -18,12 +19,14 @@ import {
   Film,
   Folder,
   FolderOpen,
+  FolderOutput,
   FolderSync,
   FolderTree,
   HardDrive,
   Heart,
   Image as ImageIcon,
   Inbox,
+  Info,
   Layers,
   Music,
   Plus,
@@ -38,15 +41,32 @@ import {
 import { useLibraryStore } from '../store/useLibraryStore'
 import { GROUP_COLORS } from '../utils/mediaUrl'
 import { StructuredGroupInfoTooltip } from './StructuredGroupInfoTooltip'
+import { ConvertGroupToPhysicalModal } from './ConvertGroupToPhysicalModal'
 import type { GroupNode, SourceRoot } from '@shared/types'
 import type { MediaType } from '@shared/mediaTypes'
+
+const PHYSICAL_ROOT_CONTAINER = 'user_costom_PrismVault'
+
+function previewPhysicalBaseDir(rawDir: string): { resolvedBaseDir: string; isDriveRoot: boolean } {
+  const trimmed = rawDir.trim()
+  if (!trimmed) return { resolvedBaseDir: '', isDriveRoot: false }
+  if (/^[a-zA-Z]:[\\/]?$/.test(trimmed)) {
+    return { resolvedBaseDir: `${trimmed.slice(0, 2)}\\${PHYSICAL_ROOT_CONTAINER}`, isDriveRoot: true }
+  }
+  return { resolvedBaseDir: trimmed.replace(/[\\/]+$/, ''), isDriveRoot: false }
+}
 
 interface GroupModalState {
   mode: 'create' | 'edit'
   parentId: number | null
+  parentIsSynced?: boolean
+  parentLinkedDir?: string | null
   groupId?: number
   name: string
   color: string
+  storageMode: 'virtual' | 'physical'
+  physicalBaseDir: string
+  rememberMode: boolean
 }
 
 const MEDIA_TYPE_ITEMS: Array<{
@@ -80,11 +100,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     clearExtensions,
     includeOtherFiles,
     syncStructuredGroupsToDisk,
+    groupDragDropPolicy,
+    customGroupCreationMode,
+    customPhysicalGroupBaseDir,
     updateSettings,
     groupId,
+    groupIds,
     setGroupId,
+    toggleGroupId,
+    clearGroupIds,
     rootId,
+    rootIds,
     setRootId,
+    toggleRootId,
+    clearRootIds,
     groups,
     sources,
     stats,
@@ -98,6 +127,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     openDuplicates,
     requestRemoveSource,
     showStructuredGroupNoticeIfNeeded,
+    promptGroupDragDrop,
     refreshAll,
     showToast,
     confirm
@@ -114,11 +144,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       clearExtensions: s.clearExtensions,
       includeOtherFiles: s.settings.includeOtherFiles,
       syncStructuredGroupsToDisk: s.settings.syncStructuredGroupsToDisk,
+      groupDragDropPolicy: s.settings.groupDragDropPolicy,
+      customGroupCreationMode: s.settings.customGroupCreationMode,
+      customPhysicalGroupBaseDir: s.settings.customPhysicalGroupBaseDir,
       updateSettings: s.updateSettings,
       groupId: s.groupId,
+      groupIds: s.groupIds,
       setGroupId: s.setGroupId,
+      toggleGroupId: s.toggleGroupId,
+      clearGroupIds: s.clearGroupIds,
       rootId: s.rootId,
+      rootIds: s.rootIds,
       setRootId: s.setRootId,
+      toggleRootId: s.toggleRootId,
+      clearRootIds: s.clearRootIds,
       groups: s.groups,
       sources: s.sources,
       stats: s.stats,
@@ -132,6 +171,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       openDuplicates: s.openDuplicates,
       requestRemoveSource: s.requestRemoveSource,
       showStructuredGroupNoticeIfNeeded: s.showStructuredGroupNoticeIfNeeded,
+      promptGroupDragDrop: s.promptGroupDragDrop,
       refreshAll: s.refreshAll,
       showToast: s.showToast,
       confirm: s.confirm
@@ -157,10 +197,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     pos: 'before' | 'inside' | 'after'
   } | null>(null)
   const [groupModal, setGroupModal] = useState<GroupModalState | null>(null)
+  const [convertPhysicalGroup, setConvertPhysicalGroup] = useState<GroupNode | null>(null)
   const [sourcesExpanded, setSourcesExpanded] = useState(true)
   const [sourceContextMenu, setSourceContextMenu] = useState<{ x: number; y: number; source: SourceRoot } | null>(
     null
   )
+  const [groupContextMenu, setGroupContextMenu] = useState<{ x: number; y: number; node: GroupNode } | null>(null)
   const groupInputRef = useRef<HTMLInputElement>(null)
   const groupFilterInputRef = useRef<HTMLInputElement>(null)
 
@@ -170,11 +212,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     }
   }, [groupFilterOpen])
 
-  // Collect all expandable parent group IDs & ancestor path for current selected group
+  // Collect all expandable parent group IDs & ancestor path for current selected group(s)
   const { expandableGroupIds, totalGroupCount, selectedAncestorIds } = useMemo(() => {
     const expandable: number[] = []
     let count = 0
     const ancestorSet = new Set<number>()
+    const selectedSet = new Set(groupIds)
 
     const walk = (nodes: GroupNode[], chain: number[]): boolean => {
       let foundInSubtree = false
@@ -183,7 +226,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
         if (n.children.length > 0) expandable.push(n.id)
         const nextChain = [...chain, n.id]
         const childHit = n.children.length > 0 ? walk(n.children, nextChain) : false
-        const selfHit = groupId != null && n.id === groupId
+        const selfHit = selectedSet.has(n.id)
         if (selfHit || childHit) {
           for (const id of nextChain) ancestorSet.add(id)
           foundInSubtree = true
@@ -194,7 +237,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
 
     walk(groups, [])
     return { expandableGroupIds: expandable, totalGroupCount: count, selectedAncestorIds: ancestorSet }
-  }, [groups, groupId])
+  }, [groups, groupIds])
 
   const allExpanded =
     expandableGroupIds.length > 0 && expandableGroupIds.every((id) => expandedGroups.has(id))
@@ -250,8 +293,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
   }
 
   useEffect(() => {
-    if (!sourceContextMenu) return
-    const close = () => setSourceContextMenu(null)
+    if (!sourceContextMenu && !groupContextMenu) return
+    const close = () => {
+      setSourceContextMenu(null)
+      setGroupContextMenu(null)
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close()
     }
@@ -263,7 +309,28 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       window.removeEventListener('scroll', close, true)
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [sourceContextMenu])
+  }, [sourceContextMenu, groupContextMenu])
+
+  // Auto-expand ancestor groups in sidebar when navigating into a nested group (e.g. via subfolder card click)
+  useEffect(() => {
+    if (groupIds.length === 0) return
+    const toExpand: number[] = []
+    for (const id of selectedAncestorIds) {
+      if (!groupIds.includes(id)) toExpand.push(id)
+    }
+    if (toExpand.length === 0) return
+    setExpandedGroups((prev) => {
+      let changed = false
+      const next = new Set(prev)
+      for (const id of toExpand) {
+        if (!next.has(id)) {
+          next.add(id)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [groupIds, selectedAncestorIds])
 
   useEffect(() => {
     if (!groupModal) return
@@ -296,12 +363,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     try {
       const added = await window.api.sources.pickAndAdd()
       if (added) {
-        showToast(`已挂载目录「${added.alias}」，正在后台索引...`, 'success')
+        showToast(`已添加文件夹「${added.alias}」，正在扫描素材...`, 'success')
         await refreshAll()
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': Error:\s*/, '') : String(err)
-      showToast(msg || '添加索引目录失败', 'error')
+      showToast(msg || '添加文件夹失败', 'error')
     }
   }
 
@@ -316,11 +383,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     setSourceContextMenu(null)
     await showStructuredGroupNoticeIfNeeded()
     const ok = await confirm({
-      title: `转换为自定义分组结构`,
-      message: `确定将索引目录「${src.alias}」的所有文件夹层级转换为自定义分组结构吗？`,
+      title: '按目录生成分组',
+      message: `确定按「${src.alias}」的本地文件夹层级自动生成分组吗？`,
       detail:
-        '将以该目录作为一级主分组，所有子文件夹按原有目录结构自动生成二级、三级……N 级子分组，并将对应素材自动归入各自所属分组（转换过程绝不会移动或修改硬盘原文件；已存在的同名分组会自动复用）。',
-      confirmText: '立即转换',
+        '将按原文件夹层级生成对应的多级分组，并把素材自动归类（不会移动或修改硬盘原文件，已有同名分组会自动复用）。',
+      confirmText: '立即生成',
       variant: 'info'
     })
     if (!ok) return
@@ -328,7 +395,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     try {
       const res = await window.api.sources.convertToGroups(src.id)
       if (!res.ok) {
-        showToast(res.error || '转换自定义分组结构失败', 'error')
+        showToast(res.error || '按目录生成分组失败', 'error')
         return
       }
       await refreshAll()
@@ -337,15 +404,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
         setGroupId(res.rootGroupId)
       }
       if (res.createdGroups === 0 && res.assignedAssets === 0) {
-        showToast(`「${res.rootGroupName}」的分组结构已是最新状态`, 'info')
+        showToast(`「${res.rootGroupName}」的目录分组已是最新`, 'info')
       } else {
         showToast(
-          `已转换「${res.rootGroupName}」：新建 ${res.createdGroups} 个分组，归类 ${res.assignedAssets} 个素材`,
+          `已生成「${res.rootGroupName}」分组：新建 ${res.createdGroups} 个分组，归类 ${res.assignedAssets} 个素材`,
           'success'
         )
       }
     } catch {
-      showToast('转换自定义分组结构时发生异常', 'error')
+      showToast('按目录生成分组失败，请重试', 'error')
     }
   }
 
@@ -354,26 +421,65 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     await requestRemoveSource(src)
   }
 
+  const isGroupSyncedToDisk = (node: GroupNode): boolean =>
+    Boolean(
+      node.linkedDirPath &&
+        (node.groupKind === 'custom_physical' ||
+          (node.groupKind === 'structured' && syncStructuredGroupsToDisk))
+    )
+
   const handleSaveGroupModal = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!groupModal || !groupModal.name.trim()) return
+    const cleanName = groupModal.name.trim()
     try {
       if (groupModal.mode === 'create') {
+        const isRootCreate = groupModal.parentId == null
+        if (isRootCreate && groupModal.storageMode === 'physical' && !groupModal.physicalBaseDir.trim()) {
+          showToast('请先选择本地实体文件夹的存放位置', 'error')
+          return
+        }
         await window.api.groups.create({
-          name: groupModal.name.trim(),
+          name: cleanName,
           parentId: groupModal.parentId,
-          color: groupModal.color
+          color: groupModal.color,
+          storageMode: isRootCreate ? groupModal.storageMode : undefined,
+          physicalBaseDir:
+            isRootCreate && groupModal.storageMode === 'physical' ? groupModal.physicalBaseDir.trim() : undefined
         })
+        if (isRootCreate) {
+          const patch: Partial<{
+            customGroupCreationMode: 'ask' | 'virtual' | 'physical'
+            customPhysicalGroupBaseDir: string
+          }> = {}
+          if (groupModal.storageMode === 'physical' && groupModal.physicalBaseDir.trim()) {
+            const { resolvedBaseDir } = previewPhysicalBaseDir(groupModal.physicalBaseDir)
+            if (!customPhysicalGroupBaseDir || groupModal.rememberMode) {
+              patch.customPhysicalGroupBaseDir = resolvedBaseDir || groupModal.physicalBaseDir.trim()
+            }
+          }
+          if (groupModal.rememberMode) {
+            patch.customGroupCreationMode = groupModal.storageMode
+          }
+          if (Object.keys(patch).length > 0) {
+            await updateSettings(patch)
+          }
+        }
         if (groupModal.parentId != null) {
           setExpandedGroups((prev) => new Set(prev).add(groupModal.parentId!))
         }
-        showToast(`已创建分组「${groupModal.name.trim()}」`, 'success')
+        showToast(
+          isRootCreate && groupModal.storageMode === 'physical'
+            ? `已新建本地实体文件夹「${cleanName}」`
+            : `已新建分组「${cleanName}」`,
+          'success'
+        )
       } else if (groupModal.groupId != null) {
         await window.api.groups.update(groupModal.groupId, {
-          name: groupModal.name.trim(),
+          name: cleanName,
           color: groupModal.color
         })
-        showToast(`已更新分组「${groupModal.name.trim()}」`, 'success')
+        showToast(`已更新分组「${cleanName}」`, 'success')
       }
       setGroupModal(null)
       await refreshAll()
@@ -383,24 +489,32 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
   }
 
   const handleDeleteGroup = async (node: GroupNode) => {
-    const willTrashLocalDir = Boolean(
-      syncStructuredGroupsToDisk && node.sourceRootId != null && node.linkedDirPath && node.parentId != null
+    const matchedRoot = node.sourceRootId != null ? sources.find((s) => s.id === node.sourceRootId) : null
+    const isManagedSub = Boolean(
+      node.linkedDirPath &&
+        matchedRoot &&
+        node.linkedDirPath.replace(/[\\/]+$/, '').toLowerCase() !==
+          matchedRoot.path.replace(/[\\/]+$/, '').toLowerCase()
     )
+    const willTrashLocalDir = Boolean(isGroupSyncedToDisk(node) && isManagedSub)
     const ok = await confirm({
       title: `删除分组「${node.name}」`,
       message: willTrashLocalDir
-        ? `确定删除结构化子分组「${node.name}」并将其对应的本地文件夹移至系统回收站吗？`
-        : '确定要删除这个自定义分组吗？',
+        ? `确定删除「${node.name}」并将对应的本地文件夹移至系统回收站吗？`
+        : `确定删除分组「${node.name}」吗？`,
       detail: willTrashLocalDir
-        ? `当前已开启「结构化分组同步到本地文件夹」，删除该子分组会同步将本地目录「${node.linkedDirPath}」及其中的文件安全移至 Windows 回收站（可从系统回收站还原）。`
-        : '仅删除分组及其子分组标签，绝不会删除硬盘上的任何原始素材文件。',
-      confirmText: willTrashLocalDir ? '确认删除并移至回收站' : '确认删除',
+        ? `该分组已同步本地文件夹，删除后会将「${node.linkedDirPath}」及其中文件移至系统回收站，可随时还原。`
+        : '仅删除软件内的分组标签，不会删除硬盘上的任何原文件。',
+      confirmText: willTrashLocalDir ? '删除并移至回收站' : '确认删除',
       variant: 'danger'
     })
     if (!ok) return
     try {
       await window.api.groups.delete(node.id)
-      if (groupId === node.id) setGroupId(null)
+      if (groupIds.includes(node.id)) {
+        if (groupIds.length <= 1) clearGroupIds()
+        else toggleGroupId(node.id, true)
+      }
       showToast(willTrashLocalDir ? `已删除「${node.name}」并将对应本地文件夹移至回收站` : `已删除分组「${node.name}」`)
       await refreshAll()
     } catch (err) {
@@ -536,76 +650,171 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       setInternalDragAssetIds([])
     }
     if (assetIds.length > 0) {
+      if (groupIds.length === 1 && groupIds[0] === targetGroup.id) {
+        showToast(`素材已在分组「${targetGroup.name}」中`, 'info')
+        return
+      }
       try {
-        await window.api.groups.assignAssets(assetIds, [targetGroup.id])
-        showToast(`已将 ${assetIds.length} 项加入「${targetGroup.name}」`, 'success')
+        const isPhysicalTarget = isGroupSyncedToDisk(targetGroup)
+        let mode: 'move' | 'copy' = 'move'
+        if (groupDragDropPolicy === 'move') {
+          mode = 'move'
+        } else if (groupDragDropPolicy === 'copy') {
+          mode = 'copy'
+        } else {
+          const choice = await promptGroupDragDrop({
+            assetIds,
+            targetGroup,
+            sourceGroupId: groupId,
+            isPhysicalTarget
+          })
+          if (choice.action === 'cancel') return
+          mode = choice.action
+          if (choice.dontAskAgain) {
+            await updateSettings({ groupDragDropPolicy: choice.action })
+          }
+        }
+
+        await window.api.groups.assignAssets(assetIds, [targetGroup.id], {
+          mode,
+          sourceGroupId: groupId
+        })
+        showToast(
+          mode === 'move'
+            ? `已将 ${assetIds.length} 项移动至「${targetGroup.name}」`
+            : `已将 ${assetIds.length} 项复制至「${targetGroup.name}」`,
+          'success'
+        )
         await refreshAll()
       } catch (err) {
-        showToast(extractIpcError(err, '加入分组失败'), 'error')
+        showToast(extractIpcError(err, '归入分组失败'), 'error')
       }
     }
   }
 
-  const renderGroupRowActions = (node: GroupNode) => (
-    <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation()
-          setGroupModal({
-            mode: 'create',
-            parentId: node.id,
-            name: '',
-            color: node.color
-          })
-        }}
-        className="p-1 rounded hover:bg-[var(--bg-hover)]"
-        title="新建子分组"
-      >
-        <Plus className="w-3.5 h-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation()
-          setGroupModal({
-            mode: 'edit',
-            parentId: node.parentId,
-            groupId: node.id,
-            name: node.name,
-            color: node.color
-          })
-        }}
-        className="p-1 rounded hover:bg-[var(--bg-hover)]"
-        title="重命名/改色"
-      >
-        <Edit2 className="w-3.5 h-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation()
-          handleDeleteGroup(node)
-        }}
-        className="p-1 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
-        title="删除分组"
-      >
-        <Trash2 className="w-3.5 h-3.5" />
-      </button>
-    </div>
-  )
+  const renderGroupRowActions = (node: GroupNode) => {
+    const canConvertToPhysical =
+      node.parentId == null && node.groupKind !== 'structured' && node.groupKind !== 'custom_physical'
+    return (
+      <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+        {canConvertToPhysical && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              setConvertPhysicalGroup(node)
+            }}
+            className="p-1 rounded hover:bg-[var(--bg-hover)]"
+            style={{ color: 'var(--accent)' }}
+            title="转换为本地实体文件夹"
+          >
+            <FolderOutput className="w-3.5 h-3.5" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            setGroupModal({
+              mode: 'create',
+              parentId: node.id,
+              parentIsSynced: isGroupSyncedToDisk(node),
+              parentLinkedDir: node.linkedDirPath,
+              name: '',
+              color: node.color,
+              storageMode: 'virtual',
+              physicalBaseDir: '',
+              rememberMode: false
+            })
+          }}
+          className="p-1 rounded hover:bg-[var(--bg-hover)]"
+          title="新建子分组"
+        >
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            setGroupModal({
+              mode: 'edit',
+              parentId: node.parentId,
+              groupId: node.id,
+              name: node.name,
+              color: node.color,
+              storageMode: 'virtual',
+              physicalBaseDir: '',
+              rememberMode: false
+            })
+          }}
+          className="p-1 rounded hover:bg-[var(--bg-hover)]"
+          title="重命名/改色"
+        >
+          <Edit2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            handleDeleteGroup(node)
+          }}
+          className="p-1 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
+          title="删除分组"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    )
+  }
+
+  const openGroupContextMenu = (e: React.MouseEvent, node: GroupNode) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setSourceContextMenu(null)
+    const menuW = 240
+    const menuH = node.linkedDirPath ? 280 : 210
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8))
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8))
+    setGroupContextMenu({ x, y, node })
+  }
+
+  const renderGroupBadge = (node: GroupNode, sizeClass: string) => {
+    if (node.groupKind === 'custom_physical' && node.linkedDirPath) {
+      return (
+        <span
+          className="group-hover:hidden shrink-0"
+          style={{ color: '#10b981', opacity: 0.9 }}
+          title={`本地实体文件夹：${node.linkedDirPath}`}
+        >
+          <HardDrive className={sizeClass} />
+        </span>
+      )
+    }
+    if (node.groupKind === 'structured' && syncStructuredGroupsToDisk && node.linkedDirPath) {
+      return (
+        <span
+          className="group-hover:hidden shrink-0"
+          style={{ color: 'var(--accent)', opacity: 0.85 }}
+          title={`已开启本地同步：${node.linkedDirPath}`}
+        >
+          <FolderSync className={sizeClass} />
+        </span>
+      )
+    }
+    return null
+  }
 
   const renderChildGroupNode = (node: GroupNode, depth: number, rootColor: string): React.ReactNode => {
     const hasChildren = node.children.length > 0
     const isExpanded = Boolean(normalizedFilter) || expandedGroups.has(node.id)
-    const isSelected = groupId === node.id
+    const isSelected = groupIds.includes(node.id)
     const isBranchActive = selectedAncestorIds.has(node.id)
     const isDragOver = dragOverGroupId === node.id
     const dropPos = groupDropIndicator?.targetId === node.id ? groupDropIndicator.pos : null
     const subDepth = Math.max(0, depth - 1)
     const countTooltip = hasChildren
-      ? `${node.name}（本分组 ${node.assetCount} 项 · 含子分组共 ${node.totalCount} 项）`
-      : `${node.name}（${node.totalCount} 项）`
+      ? `${node.name}（本分组 ${node.assetCount} 项 · 含子分组共 ${node.totalCount} 项 · 按住 Ctrl 可多选 · 右键更多操作）`
+      : `${node.name}（${node.totalCount} 项 · 按住 Ctrl 可多选 · 右键更多操作）`
 
     return (
       <div key={node.id} className="relative">
@@ -616,7 +825,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
           draggable
           onDragStart={(e) => handleGroupDragStart(e, node)}
           onDragEnd={handleGroupDragEnd}
-          onClick={() => setGroupId(isSelected ? null : node.id)}
+          onClick={(e) => toggleGroupId(node.id, e.ctrlKey || e.metaKey)}
+          onContextMenu={(e) => openGroupContextMenu(e, node)}
           onDragOver={(e) => handleGroupDragOver(e, node)}
           onDragLeave={() => {
             if (dragOverGroupId === node.id) setDragOverGroupId(null)
@@ -675,15 +885,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
             {renderHighlightedName(node.name)}
           </span>
 
-          {syncStructuredGroupsToDisk && node.linkedDirPath && (
-            <span
-              className="group-hover:hidden shrink-0"
-              style={{ color: 'var(--accent)', opacity: 0.78 }}
-              title={`结构化本地同步目录：${node.linkedDirPath}`}
-            >
-              <FolderSync className="w-3 h-3" />
-            </span>
-          )}
+          {renderGroupBadge(node, 'w-3 h-3')}
 
           {renderGroupRowActions(node)}
 
@@ -722,7 +924,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
   const renderRootGroupCard = (node: GroupNode): React.ReactNode => {
     const hasChildren = node.children.length > 0
     const isExpanded = hasChildren && (Boolean(normalizedFilter) || expandedGroups.has(node.id))
-    const isSelected = groupId === node.id
+    const isSelected = groupIds.includes(node.id)
     const isBranchActive = selectedAncestorIds.has(node.id)
     const isDragOver = dragOverGroupId === node.id
     const dropPos = groupDropIndicator?.targetId === node.id ? groupDropIndicator.pos : null
@@ -757,14 +959,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
             draggable
             onDragStart={(e) => handleGroupDragStart(e, node)}
             onDragEnd={handleGroupDragEnd}
-            onClick={() => setGroupId(isSelected ? null : node.id)}
+            onClick={(e) => toggleGroupId(node.id, e.ctrlKey || e.metaKey)}
+            onContextMenu={(e) => openGroupContextMenu(e, node)}
             onDragOver={(e) => handleGroupDragOver(e, node)}
             onDragLeave={() => {
               if (dragOverGroupId === node.id) setDragOverGroupId(null)
               if (groupDropIndicator?.targetId === node.id) setGroupDropIndicator(null)
             }}
             onDrop={(e) => handleDropOnGroup(e, node)}
-            title={`${countTooltip}（支持拖拽调整排序或层级）`}
+            title={`${countTooltip}（按住 Ctrl 可多选 · 右键打开目录或管理 · 支持拖拽排序）`}
             className={`group relative flex items-center gap-2 h-9 px-2 cursor-pointer transition-colors hover:bg-[var(--bg-hover)] ${
               isExpanded ? 'border-b' : ''
             }`}
@@ -812,15 +1015,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
             {renderHighlightedName(node.name)}
           </span>
 
-          {syncStructuredGroupsToDisk && node.linkedDirPath && (
-            <span
-              className="group-hover:hidden shrink-0"
-              style={{ color: 'var(--accent)', opacity: 0.85 }}
-              title={`结构化本地同步目录：${node.linkedDirPath}`}
-            >
-              <FolderSync className="w-3.5 h-3.5" />
-            </span>
-          )}
+          {renderGroupBadge(node, 'w-3.5 h-3.5')}
 
           {renderGroupRowActions(node)}
 
@@ -879,7 +1074,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
             { id: 'hidden' as const, label: '已隐藏', icon: EyeOff, count: stats.hiddenCount }
           ].map((item) => {
             const Icon = item.icon
-            const active = smartView === item.id && groupId === null && rootId === null
+            const active = smartView === item.id && groupIds.length === 0 && rootIds.length === 0
             return (
               <button
                 key={item.id}
@@ -940,9 +1135,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               <span
                 className="text-xs"
                 style={{ color: 'var(--text-muted)' }}
-                title="点击类型可展开该类下实际拥有的细分格式；按住 Ctrl 可多选类型"
+                title="点击可按具体格式筛选，按住 Ctrl 支持多选"
               >
-                点选细筛
+                可多选
               </span>
             )}
           </div>
@@ -959,7 +1154,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                     key={type}
                     type="button"
                     onClick={() =>
-                      showToast('当前已开启「排除非可识别文件」，关闭下方开关即可恢复显示', 'info')
+                      showToast('当前已开启「隐藏无法识别的文件」，关闭下方开关即可恢复显示', 'info')
                     }
                     className="flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-dashed text-xs font-medium cursor-pointer transition-opacity opacity-60 hover:opacity-85"
                     style={{
@@ -969,13 +1164,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                     }}
                     title={
                       stats.maskedOtherCount > 0
-                        ? `已排除非可识别文件（当前已屏蔽 ${stats.maskedOtherCount} 个），关闭下方开关可恢复显示`
-                        : '已排除非可识别文件（如 .dll / .exe 等），关闭下方开关可恢复显示'
+                        ? `已隐藏 ${stats.maskedOtherCount} 个无法识别的杂项文件，关闭下方开关可恢复`
+                        : '已隐藏 .dll / .exe 等无法识别的杂项文件，关闭下方开关可恢复'
                     }
                   >
                     <Ban className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                     <span className="truncate flex-1 text-left line-through">{label}</span>
-                    <span className="text-[0.65rem] shrink-0">已屏蔽</span>
+                    <span className="text-[0.65rem] shrink-0">已隐藏</span>
                   </button>
                 )
               }
@@ -1158,9 +1353,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               const nextIncludeOther = !includeOtherFiles
               await updateSettings({ includeOtherFiles: nextIncludeOther })
               if (!nextIncludeOther) {
-                showToast('已排除所有非可识别文件，仓库仅识别并显示有效素材', 'success')
+                showToast('已隐藏无法识别的杂项文件，素材库仅显示常见素材', 'success')
               } else {
-                showToast('已恢复显示「其他」类型文件（如需收录目录中未扫描的此类文件，可重新扫描）', 'info')
+                showToast('已恢复显示「其他」类型文件（如需补录，可点击重新扫描）', 'info')
               }
             }}
             className="mt-2 w-full flex items-center justify-between gap-2 px-2.5 h-8 rounded-lg border text-xs font-medium cursor-pointer transition-all hover:bg-[var(--bg-hover)]"
@@ -1171,8 +1366,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
             }}
             title={
               !includeOtherFiles
-                ? '已开启：自动屏蔽 .dll / .exe 等无法识别的「其他」类型文件，不显示在仓库中且扫描/导入时跳过。点击可解除屏蔽。'
-                : '点击一键屏蔽所有非可识别文件（如 .dll / .exe 等），仓库仅保留有效素材。'
+                ? '已隐藏 .dll / .exe 等无法识别的杂项文件，点击可恢复显示'
+                : '隐藏 .dll / .exe 等无法识别的杂项文件，让素材库更整洁'
             }
           >
             <span className="flex items-center gap-1.5 min-w-0">
@@ -1181,7 +1376,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               ) : (
                 <ShieldOff className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
               )}
-              <span className="truncate">排除非可识别文件</span>
+              <span className="truncate">隐藏无法识别的文件</span>
             </span>
             <span className="flex items-center gap-1.5 shrink-0">
               {!includeOtherFiles && stats.maskedOtherCount > 0 && (
@@ -1189,7 +1384,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                   className="text-[0.65rem] tabular-nums px-1.5 py-0.2 rounded-full"
                   style={{ backgroundColor: 'var(--glass-pill)', color: 'var(--text-muted)' }}
                 >
-                  已蔽 {stats.maskedOtherCount}
+                  已隐藏 {stats.maskedOtherCount}
                 </span>
               )}
               <span
@@ -1226,18 +1421,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               setGroupDropIndicator(null)
               const rootIds = groups.map((g) => g.id).filter((id) => id !== movedId)
               await window.api.groups.reorder(movedId, null, [movedId, ...rootIds])
-              showToast('已将该分组提升为一级主分组', 'success')
+              showToast('已将该分组移至顶层', 'success')
               await refreshAll()
             }}
             className="flex items-center justify-between px-2 mb-2 rounded-md transition-colors"
             style={{
               outline: draggingGroupId != null ? '1px dashed var(--accent)' : 'none'
             }}
-            title={draggingGroupId != null ? '拖到此处可提升为一级主分组' : undefined}
+            title={draggingGroupId != null ? '拖到此处可移至顶层分组' : undefined}
           >
             <div className="flex items-center gap-1">
               <span className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                自定义分组
+                分组
               </span>
               <StructuredGroupInfoTooltip />
               {totalGroupCount > 0 && (
@@ -1251,6 +1446,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
             </div>
 
             <div className="flex items-center gap-0.5">
+              {groupIds.length > 1 && (
+                <button
+                  type="button"
+                  onClick={clearGroupIds}
+                  className="px-1.5 py-0.5 mr-0.5 rounded text-[0.7rem] font-medium hover:underline cursor-pointer"
+                  style={{ color: 'var(--accent)' }}
+                  title="清除当前多选分组"
+                >
+                  重置({groupIds.length})
+                </button>
+              )}
               {groups.length > 0 && (
                 <button
                   type="button"
@@ -1296,7 +1502,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                     mode: 'create',
                     parentId: null,
                     name: '',
-                    color: GROUP_COLORS[groups.length % GROUP_COLORS.length]
+                    color: GROUP_COLORS[groups.length % GROUP_COLORS.length],
+                    storageMode: customGroupCreationMode === 'physical' ? 'physical' : 'virtual',
+                    physicalBaseDir: customPhysicalGroupBaseDir || '',
+                    rememberMode: false
                   })
                 }
                 className="p-1 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
@@ -1359,12 +1568,62 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               未找到匹配「{groupFilterQuery}」的分组
             </div>
           ) : (
-            <div className="space-y-1.5">{visibleGroups.map((node) => renderRootGroupCard(node))}</div>
+            (() => {
+              const structuredRootGroups = visibleGroups.filter((g) => g.groupKind === 'structured')
+              const userCustomRootGroups = visibleGroups.filter((g) => g.groupKind !== 'structured')
+              const showSubHeaders = structuredRootGroups.length > 0 && userCustomRootGroups.length > 0
+
+              return (
+                <div className="space-y-2.5">
+                  {structuredRootGroups.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 px-1.5 pt-0.5">
+                        <span
+                          className="text-[0.66rem] font-medium tracking-wider shrink-0"
+                          style={{ color: 'var(--text-muted)', opacity: 0.85 }}
+                        >
+                          目录结构分组
+                        </span>
+                        <span
+                          className="h-[1px] flex-1"
+                          style={{ backgroundColor: 'var(--border-subtle)' }}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        {structuredRootGroups.map((node) => renderRootGroupCard(node))}
+                      </div>
+                    </div>
+                  )}
+
+                  {userCustomRootGroups.length > 0 && (
+                    <div className="space-y-1.5">
+                      {(showSubHeaders || structuredRootGroups.length === 0) && (
+                        <div className="flex items-center gap-2 px-1.5 pt-0.5">
+                          <span
+                            className="text-[0.66rem] font-medium tracking-wider shrink-0"
+                            style={{ color: 'var(--text-muted)', opacity: 0.85 }}
+                          >
+                            自定义分组
+                          </span>
+                          <span
+                            className="h-[1px] flex-1"
+                            style={{ backgroundColor: 'var(--border-subtle)' }}
+                          />
+                        </div>
+                      )}
+                      <div className="space-y-1.5">
+                        {userCustomRootGroups.map((node) => renderRootGroupCard(node))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })()
           )}
         </section>
 
         {/* 4. Indexed Source Directories */}
-        <section>
+        <section className="pt-3.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
           <div className="flex items-center justify-between px-2 mb-1.5">
             <button
               type="button"
@@ -1373,17 +1632,30 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               style={{ color: 'var(--text-muted)' }}
             >
               {sourcesExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-              <span>索引源目录</span>
+              <span>素材文件夹</span>
             </button>
-            <button
-              type="button"
-              onClick={handleAddSource}
-              className="p-1 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-              title="添加跨盘符目录源"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-0.5">
+              {rootIds.length > 1 && (
+                <button
+                  type="button"
+                  onClick={clearRootIds}
+                  className="px-1.5 py-0.5 mr-0.5 rounded text-[0.7rem] font-medium hover:underline cursor-pointer"
+                  style={{ color: 'var(--accent)' }}
+                  title="清除当前多选文件夹"
+                >
+                  重置({rootIds.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleAddSource}
+                className="p-1 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+                title="添加素材文件夹"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {sourcesExpanded && (
@@ -1396,15 +1668,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                   style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
                 >
                   <HardDrive className="w-4 h-4" />
-                  <span>添加 D:/ E:/ F:/ 目录</span>
+                  <span>添加本地文件夹</span>
                 </button>
               ) : (
                 sources.map((src) => {
-                  const active = rootId === src.id
+                  const active = rootIds.includes(src.id)
                   return (
                     <div
                       key={src.id}
-                      onClick={() => setRootId(active ? null : src.id)}
+                      onClick={(e) => toggleRootId(src.id, e.ctrlKey || e.metaKey)}
                       onContextMenu={(e) => {
                         e.preventDefault()
                         e.stopPropagation()
@@ -1419,7 +1691,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                         backgroundColor: active ? 'var(--bg-active)' : undefined,
                         color: active ? 'var(--text-primary)' : 'var(--text-secondary)'
                       }}
-                      title={`${src.path}（右键可转分组、扫描或移除）`}
+                      title={`${src.path}（按住 Ctrl 可多选 · 右键更多操作）`}
                     >
                       {active && (
                         <span className="prism-active-bar absolute left-0 top-2 bottom-2 w-[3px] rounded-full" />
@@ -1438,7 +1710,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                           }}
                           className="p-1 rounded hover:bg-[var(--bg-hover)]"
                           style={{ color: 'var(--accent)' }}
-                          title="转换为原生自定义分组结构"
+                          title="按目录生成分组"
                         >
                           <FolderTree className="w-3.5 h-3.5" />
                         </button>
@@ -1447,10 +1719,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                           onClick={(e) => {
                             e.stopPropagation()
                             window.api.sources.scan(src.id)
-                            showToast(`正在同步「${src.alias}」...`)
+                            showToast(`正在扫描「${src.alias}」...`)
                           }}
                           className="p-1 rounded hover:bg-[var(--bg-hover)]"
-                          title="重新扫描此目录"
+                          title="重新扫描"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                         </button>
@@ -1461,7 +1733,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                             handleRemoveSource(src)
                           }}
                           className="p-1 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
-                          title={src.isClipboardRoot ? '移除剪贴板导入索引源...' : '移除索引源（不删原文件）'}
+                          title={src.isClipboardRoot ? '移除剪贴板导入目录...' : '移除素材文件夹（不删原文件）'}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1486,11 +1758,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
         >
           <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--accent)' }}>
             <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            <span className="truncate">正在索引 {scanProgress.rootName || '...'}</span>
+            <span className="truncate">正在扫描 {scanProgress.rootName || '...'}</span>
           </div>
           <div className="mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
             已扫描 {scanProgress.scanned} · 新增 {scanProgress.added}
-            {scanProgress.relinked > 0 ? ` · 重连 ${scanProgress.relinked}` : ''}
+            {scanProgress.relinked > 0 ? ` · 找回 ${scanProgress.relinked}` : ''}
           </div>
         </div>
       )}
@@ -1544,10 +1816,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
           onClick={openDuplicates}
           className="w-full h-8 px-3 rounded-md flex items-center gap-2.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
           style={{ color: 'var(--text-secondary)' }}
-          title="跨盘符扫描内容完全相同的重复文件，支持合并分组备注后清理"
+          title="查找内容完全相同的重复文件，支持合并分组与备注后清理"
         >
           <CopyCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-          <span className="flex-1 text-left truncate">重复文件清理雷达</span>
+          <span className="flex-1 text-left truncate">重复文件清理</span>
         </button>
 
         <button
@@ -1557,7 +1829,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
           style={{ color: 'var(--text-secondary)' }}
         >
           <Settings className="w-4 h-4 shrink-0" />
-          <span className="flex-1 text-left truncate">设置与索引管理</span>
+          <span className="flex-1 text-left truncate">设置</span>
           {hasPendingUpdate && (
             <span
               className="w-2 h-2 rounded-full shrink-0"
@@ -1569,6 +1841,159 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
           )}
         </button>
       </div>
+
+      {/* Custom Group Right-Click Context Menu */}
+      {groupContextMenu &&
+        createPortal(
+          (() => {
+            const node = groupContextMenu.node
+            const hasLocalDir = Boolean(node.linkedDirPath)
+            const canConvertPhysical =
+              node.parentId == null && node.groupKind !== 'structured' && node.groupKind !== 'custom_physical'
+            const hasChildren = node.children.length > 0
+            const isExpanded = expandedGroups.has(node.id)
+            return (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="fixed z-[95] w-60 rounded-lg border py-1.5 shadow-2xl text-sm"
+                style={{
+                  left: `${groupContextMenu.x}px`,
+                  top: `${groupContextMenu.y}px`,
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)'
+                }}
+              >
+                {hasLocalDir && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const dir = node.linkedDirPath!
+                        setGroupContextMenu(null)
+                        window.api.system.openExternal(dir)
+                      }}
+                      className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left font-medium"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      <FolderOpen className="w-4 h-4 shrink-0" />
+                      <span className="truncate">在资源管理器中打开</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const dir = node.linkedDirPath!
+                        setGroupContextMenu(null)
+                        await window.api.system.copyPath(dir)
+                        showToast('已复制文件夹路径', 'success')
+                      }}
+                      className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <Copy className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      <span className="truncate">复制文件夹路径</span>
+                    </button>
+                    <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupContextMenu(null)
+                    setGroupModal({
+                      mode: 'create',
+                      parentId: node.id,
+                      parentIsSynced: isGroupSyncedToDisk(node),
+                      parentLinkedDir: node.linkedDirPath,
+                      name: '',
+                      color: node.color,
+                      storageMode: 'virtual',
+                      physicalBaseDir: '',
+                      rememberMode: false
+                    })
+                  }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <Plus className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                  <span>新建子分组</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupContextMenu(null)
+                    setGroupModal({
+                      mode: 'edit',
+                      parentId: node.parentId,
+                      groupId: node.id,
+                      name: node.name,
+                      color: node.color,
+                      storageMode: 'virtual',
+                      physicalBaseDir: '',
+                      rememberMode: false
+                    })
+                  }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <Edit2 className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                  <span>重命名 / 更改颜色</span>
+                </button>
+
+                {canConvertPhysical && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupContextMenu(null)
+                      setConvertPhysicalGroup(node)
+                    }}
+                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left font-medium"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <FolderOutput className="w-4 h-4 shrink-0" />
+                    <span>转换为本地实体文件夹</span>
+                  </button>
+                )}
+
+                {hasChildren && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupContextMenu(null)
+                      toggleExpand(node.id)
+                    }}
+                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {isExpanded ? (
+                      <ChevronsDownUp className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    ) : (
+                      <ChevronsUpDown className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    )}
+                    <span>{isExpanded ? '折叠子分组' : '展开子分组'}</span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupContextMenu(null)
+                    handleDeleteGroup(node)
+                  }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-red-500/15 cursor-pointer text-left font-medium"
+                  style={{ color: 'var(--danger)' }}
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>删除分组</span>
+                </button>
+              </div>
+            )
+          })(),
+          document.body
+        )}
 
       {/* Source Directory Right-Click Context Menu */}
       {sourceContextMenu &&
@@ -1590,7 +2015,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               style={{ color: 'var(--accent)' }}
             >
               <FolderTree className="w-4 h-4 shrink-0" />
-              <span className="truncate">转换为自定义分组结构</span>
+              <span className="truncate">按目录生成分组</span>
             </button>
 
             <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
@@ -1601,13 +2026,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                 const s = sourceContextMenu.source
                 setSourceContextMenu(null)
                 window.api.sources.scan(s.id)
-                showToast(`正在同步「${s.alias}」...`)
+                showToast(`正在扫描「${s.alias}」...`)
               }}
               className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
               style={{ color: 'var(--text-primary)' }}
             >
               <RefreshCw className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
-              <span>重新扫描此目录</span>
+              <span>重新扫描</span>
             </button>
 
             <button
@@ -1635,25 +2060,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               <Trash2 className="w-4 h-4 shrink-0" />
               <span>
                 {sourceContextMenu.source.isClipboardRoot
-                  ? '移除此索引源...'
-                  : '移除此索引源（不删原文件）'}
+                  ? '移除剪贴板导入目录...'
+                  : '移除素材文件夹（不删原文件）'}
               </span>
             </button>
           </div>,
           document.body
         )}
 
-      {/* Create / Edit Group Mini Dialog */}
+      {/* Create / Edit Group Dialog */}
       {groupModal &&
         createPortal(
           <div
-            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/50 backdrop-blur-[2px]"
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
             onClick={() => setGroupModal(null)}
           >
             <form
               onClick={(e) => e.stopPropagation()}
               onSubmit={handleSaveGroupModal}
-              className="w-96 rounded-xl border p-5 shadow-2xl space-y-4"
+              className="w-full max-w-[440px] rounded-xl border p-5 shadow-2xl space-y-4"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-strong)'
@@ -1696,6 +2121,158 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                 />
               </div>
 
+              {/* Subgroup inherited sync hint */}
+              {groupModal.mode === 'create' && groupModal.parentId != null && groupModal.parentIsSynced && (
+                <div
+                  className="rounded-lg border px-3 py-2 text-xs space-y-1"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  <div className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--accent)' }}>
+                    <FolderSync className="w-3.5 h-3.5 shrink-0" />
+                    <span>将同步在本地硬盘创建真实子文件夹</span>
+                  </div>
+                  {groupModal.parentLinkedDir && (
+                    <div className="font-mono text-[11px] break-all" style={{ color: 'var(--text-muted)' }}>
+                      {groupModal.parentLinkedDir}\{groupModal.name.trim() || '<子分组名称>'}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Top-level group creation storage mode selector */}
+              {groupModal.mode === 'create' && groupModal.parentId == null && (
+                <div className="space-y-2.5">
+                  <label className="block text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    分组存储方式
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setGroupModal({ ...groupModal, storageMode: 'virtual' })}
+                      className="p-2.5 rounded-lg border text-left transition-colors cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          groupModal.storageMode === 'virtual' ? 'var(--bg-active)' : 'var(--bg-elevated)',
+                        borderColor:
+                          groupModal.storageMode === 'virtual' ? 'var(--accent)' : 'var(--border-subtle)'
+                      }}
+                    >
+                      <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        仅软件内分组
+                      </div>
+                      <div className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                        仅在软件内分类整理，不新建硬盘文件夹
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setGroupModal({ ...groupModal, storageMode: 'physical' })}
+                      className="p-2.5 rounded-lg border text-left transition-colors cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          groupModal.storageMode === 'physical' ? 'var(--bg-active)' : 'var(--bg-elevated)',
+                        borderColor:
+                          groupModal.storageMode === 'physical' ? 'var(--accent)' : 'var(--border-subtle)'
+                      }}
+                    >
+                      <div className="text-xs font-semibold flex items-center gap-1" style={{ color: 'var(--text-primary)' }}>
+                        <HardDrive className="w-3.5 h-3.5" style={{ color: '#10b981' }} />
+                        <span>本地实体文件夹</span>
+                      </div>
+                      <div className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                        在硬盘建真实文件夹，子分组与拖入粘贴全同步
+                      </div>
+                    </button>
+                  </div>
+
+                  {groupModal.storageMode === 'physical' && (() => {
+                    const preview = previewPhysicalBaseDir(groupModal.physicalBaseDir)
+                    const previewFullPath = preview.resolvedBaseDir
+                      ? `${preview.resolvedBaseDir}\\${groupModal.name.trim() || '<分组名称>'}`
+                      : ''
+                    return (
+                      <div className="space-y-2 pt-0.5">
+                        <div className="flex items-center gap-2">
+                          <div
+                            className="flex-1 min-w-0 h-8 px-2.5 rounded-md border flex items-center text-xs font-mono truncate"
+                            style={{
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)',
+                              color: groupModal.physicalBaseDir ? 'var(--text-primary)' : 'var(--text-muted)'
+                            }}
+                            title={groupModal.physicalBaseDir || '尚未选择存放目录'}
+                          >
+                            {groupModal.physicalBaseDir || '请选择存放目录或磁盘分区...'}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const picked = await window.api.groups.pickPhysicalBaseDir()
+                              if (picked) {
+                                setGroupModal((cur) =>
+                                  cur ? { ...cur, physicalBaseDir: picked.pickedDir } : cur
+                                )
+                              }
+                            }}
+                            className="h-8 px-2.5 rounded-md border text-xs font-medium flex items-center gap-1 hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-primary)'
+                            }}
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                            <span>选择目录</span>
+                          </button>
+                        </div>
+
+                        {previewFullPath && (
+                          <div
+                            className="rounded-lg border px-2.5 py-2 text-[11px] space-y-1"
+                            style={{
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)'
+                            }}
+                          >
+                            <div style={{ color: 'var(--text-secondary)' }}>最终创建路径：</div>
+                            <div className="font-mono break-all" style={{ color: 'var(--text-primary)' }}>
+                              {previewFullPath}
+                            </div>
+                            {preview.isDriveRoot && (
+                              <div className="flex items-start gap-1 pt-0.5" style={{ color: 'var(--accent)' }}>
+                                <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span>
+                                  你选择了磁盘根目录，为保持根目录整洁，将自动创建专属文件夹{' '}
+                                  <code className="font-mono font-semibold">{PHYSICAL_ROOT_CONTAINER}</code>
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })()}
+
+                  <label
+                    className="flex items-center gap-2 text-xs cursor-pointer select-none"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={groupModal.rememberMode}
+                      onChange={(e) => setGroupModal({ ...groupModal, rememberMode: e.target.checked })}
+                      className="w-3.5 h-3.5 accent-[var(--accent-solid)] cursor-pointer shrink-0"
+                    />
+                    <span>记住该创建方式，下次新建时默认选中</span>
+                  </label>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs mb-2" style={{ color: 'var(--text-secondary)' }}>
                   标识颜色
@@ -1728,7 +2305,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                 </button>
                 <button
                   type="submit"
-                  disabled={!groupModal.name.trim()}
+                  disabled={
+                    !groupModal.name.trim() ||
+                    (groupModal.mode === 'create' &&
+                      groupModal.parentId == null &&
+                      groupModal.storageMode === 'physical' &&
+                      !groupModal.physicalBaseDir.trim())
+                  }
                   className="h-9 px-4 rounded-md text-sm font-medium text-white disabled:opacity-50 cursor-pointer"
                   style={{ backgroundColor: 'var(--accent-solid)' }}
                 >
@@ -1739,6 +2322,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
           </div>,
           document.body
         )}
+
+      {/* Convert Existing Virtual Custom Group to Local Physical Directory Modal */}
+      <ConvertGroupToPhysicalModal
+        group={convertPhysicalGroup}
+        onClose={() => setConvertPhysicalGroup(null)}
+      />
     </aside>
   )
 }

@@ -126,7 +126,7 @@ export const QuickSearchApp: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="PrismVault 极速搜图 / 搜模型 / 搜备注（可直接拖出文件）..."
+            placeholder="搜索文件名、备注或路径（结果可直接拖出使用）..."
             className="flex-1 bg-transparent outline-none text-base placeholder:text-[var(--text-muted)]"
             style={{ color: 'var(--text-primary)' }}
           />
@@ -210,7 +210,7 @@ export const QuickSearchApp: React.FC = () => {
                       }}
                       className="p-1.5 rounded-md border hover:bg-[var(--bg-hover)] cursor-pointer"
                       style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                      title="用系统默认软件打开"
+                      title="用默认软件打开"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                     </button>
@@ -226,7 +226,7 @@ export const QuickSearchApp: React.FC = () => {
           className="h-9 px-4 border-t flex items-center justify-between text-[0.72rem] shrink-0"
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
         >
-          <span>{toast || '拖拽列表项可直接拖入 PS / Blender / 微信 / 桌面'}</span>
+          <span>{toast || '拖拽搜索结果可直接拖入 PS / Blender / 微信 / 桌面'}</span>
           <span className="font-mono">Enter 预览 · Ctrl+Enter 复制 · Esc 关闭</span>
         </div>
       </div>

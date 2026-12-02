@@ -204,20 +204,20 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             未选中素材
           </div>
           <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            点击中间任意文件即可查看详细元信息、管理分组，并编写支持 Markdown 的专属备注。
+            点击任意素材可查看详细信息、管理分组，并编写 Markdown 备注。
           </p>
         </div>
 
         <div className="space-y-3">
           <div className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
-            资源库概览
+            素材库概览
           </div>
           <div
             className="rounded-lg border p-3.5 space-y-2 text-xs"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
           >
             <div className="flex justify-between">
-              <span style={{ color: 'var(--text-secondary)' }}>在线素材总数</span>
+              <span style={{ color: 'var(--text-secondary)' }}>素材总数</span>
               <span className="font-mono font-semibold">{stats.totalActive}</span>
             </div>
             <div className="flex justify-between">
@@ -250,19 +250,19 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             }}
           >
             <div className="flex justify-between items-center">
-              <span>内嵌预览</span>
+              <span>快速预览</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">Space / 双击</kbd>
             </div>
             <div className="flex justify-between items-center">
-              <span>多选 / 区间选</span>
+              <span>多选 / 连选</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">Ctrl / Shift</kbd>
             </div>
             <div className="flex justify-between items-center">
               <span>快速归组</span>
-              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">拖拽至左侧分组</kbd>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">拖拽至分组</kbd>
             </div>
             <div className="flex justify-between items-center">
-              <span>剪贴板导图</span>
+              <span>粘贴导入</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">Ctrl + V</kbd>
             </div>
           </div>
@@ -304,7 +304,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
           </div>
           {flatGroups.length === 0 ? (
             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              暂无自定义分组，请先在左侧栏创建。
+              暂无分组，请先在左侧栏新建。
             </div>
           ) : (
             <div
@@ -362,7 +362,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             rows={4}
             value={batchNote}
             onChange={(e) => setBatchNote(e.target.value)}
-            placeholder="输入要追加到所有选中文件末尾的备注（支持 Markdown）..."
+            placeholder="输入要追加的备注内容（支持 Markdown）..."
             className="w-full p-3 rounded-lg border text-sm outline-none resize-y focus:border-[var(--accent)]"
             style={{
               backgroundColor: 'var(--bg-surface)',
@@ -382,7 +382,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             className="w-full h-9 rounded-md text-sm font-medium text-white disabled:opacity-45 cursor-pointer"
             style={{ backgroundColor: 'var(--accent-solid)' }}
           >
-            应用到选中的 {ids.length} 个文件
+            应用到已选中的 {ids.length} 个素材
           </button>
           {(() => {
             const notedIds = selectedAssets
@@ -395,8 +395,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
                 onClick={async () => {
                   const ok = await confirm({
                     title: `清空备注（${notedIds.length} 项）`,
-                    message: `确定清空已选中的 ${notedIds.length} 个素材的备注内容吗？`,
-                    detail: '清空后备注无法自动恢复，不会影响原始媒体文件。',
+                    message: `确定清空已选中的 ${notedIds.length} 个素材的备注吗？`,
+                    detail: '清空后无法恢复，但不会影响硬盘原文件。',
                     confirmText: '确认清空',
                     variant: 'warning'
                   })
@@ -439,43 +439,43 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
               style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
             >
               <Eye className="w-4 h-4" />
-              <span>批量取消隐藏（恢复显示）</span>
+              <span>取消隐藏并恢复显示</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={async () => {
                 await window.api.assets.setStatus(ids, 'hidden')
-                showToast(`已从库中隐藏 ${ids.length} 项（可在左侧「已隐藏」恢复）`)
+                showToast(`已从素材库隐藏 ${ids.length} 项（可在左侧「已隐藏」中恢复）`)
                 await refreshAll()
               }}
               className="w-full h-9 rounded-md border text-xs flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             >
               <EyeOff className="w-4 h-4" />
-              <span>从库中批量隐藏（保留原文件）</span>
+              <span>从素材库隐藏（不删原文件）</span>
             </button>
           )}
           <button
             type="button"
             onClick={async () => {
               const ok = await confirm({
-                title: `移至系统回收站（${ids.length} 项）`,
-                message: `确定将选中的 ${ids.length} 个本地原文件移至 Windows 回收站吗？`,
-                detail: '此操作会移动硬盘上的真实原文件至系统回收站，可从回收站中还原。',
+                title: `移至回收站（${ids.length} 项）`,
+                message: `确定将选中的 ${ids.length} 个文件移至系统回收站吗？`,
+                detail: '硬盘上的原文件将被移至系统回收站，可随时从回收站还原。',
                 confirmText: '移至回收站',
                 variant: 'danger'
               })
               if (!ok) return
               const res = await window.api.assets.moveToTrash(ids)
-              showToast(`已移至回收站 ${res.trashed} 项`)
+              showToast(`已将 ${res.trashed} 项移至回收站`)
               await refreshAll()
             }}
             className="w-full h-9 rounded-md border text-xs flex items-center justify-center gap-2 hover:bg-red-500/15 cursor-pointer"
             style={{ borderColor: 'rgba(239, 68, 68, 0.35)', color: 'var(--danger)' }}
           >
             <Trash2 className="w-4 h-4" />
-            <span>批量移至系统回收站</span>
+            <span>移至回收站</span>
           </button>
         </section>
       </aside>
@@ -591,7 +591,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
     asset.extraMeta?.boundsZ != null
   ) {
     metaRows.push({
-      label: '包围盒尺寸',
+      label: '模型尺寸',
       value: `${asset.extraMeta.boundsX} × ${asset.extraMeta.boundsY} × ${asset.extraMeta.boundsZ}`
     })
   }
@@ -599,7 +599,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
     metaRows.push({ label: 'CAD 版本', value: asset.extraMeta.cadVersion })
   }
   if (asset.extraMeta?.cadEntityCount != null) {
-    metaRows.push({ label: '矢量图元', value: `${asset.extraMeta.cadEntityCount.toLocaleString()} 个` })
+    metaRows.push({ label: '图形数量', value: `${asset.extraMeta.cadEntityCount.toLocaleString()} 个` })
   }
   if (asset.extraMeta?.cadLayerCount != null) {
     const blocks = asset.extraMeta.cadBlockCount ? ` · ${asset.extraMeta.cadBlockCount} 块` : ''
@@ -666,7 +666,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
                 <Palette className="w-3 h-3" />
                 主色调板
               </span>
-              <span>点复制 · 右键找同色</span>
+              <span>点击复制 · 右键找同色</span>
             </div>
             <div className="flex items-center gap-1.5">
               {asset.dominantColors.map((hex) => (
@@ -705,7 +705,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-secondary)'
             }}
-            title="在资源管理器中定位原文件"
+            title="在资源管理器中定位"
           >
             <FolderOpen className="w-3.5 h-3.5" />
             <span>定位</span>
@@ -719,16 +719,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-secondary)'
             }}
-            title="用系统默认软件打开"
+            title="用默认软件打开"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span>打开</span>
+            <span>系统打开</span>
           </button>
           <button
             type="button"
             onClick={async () => {
               await window.api.system.copyPath(asset.filePath)
-              showToast('已复制完整路径', 'success')
+              showToast('已复制文件路径', 'success')
             }}
             className="h-8 rounded-md border flex items-center justify-center gap-1.5 text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
             style={{
@@ -736,7 +736,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-secondary)'
             }}
-            title="复制物理路径"
+            title="复制文件路径"
           >
             <Copy className="w-3.5 h-3.5" />
             <span>路径</span>
@@ -765,14 +765,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             type="button"
             onClick={async () => {
               await window.api.assets.setStatus([asset.id], 'active')
-              showToast('已取消隐藏，素材已恢复到主库中显示', 'success')
+              showToast('已恢复到素材库显示', 'success')
               await refreshAll()
             }}
             className="w-full h-8 rounded-md text-xs font-medium text-white flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95"
             style={{ backgroundColor: 'var(--accent-solid)' }}
           >
             <Eye className="w-3.5 h-3.5" />
-            <span>取消隐藏（恢复到主库显示）</span>
+            <span>取消隐藏并恢复显示</span>
           </button>
         )}
       </div>
@@ -834,7 +834,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             value={draftNote}
             onChange={(e) => handleNoteChange(e.target.value)}
             rows={5}
-            placeholder="为该文件添加备注（支持 Markdown，自动保存并支持全局搜索）..."
+            placeholder="添加备注（支持 Markdown，自动保存）..."
             className="w-full p-3 rounded-lg border text-sm leading-relaxed outline-none resize-y select-text focus:border-[var(--accent)]"
             style={{
               backgroundColor: 'var(--bg-surface)',
@@ -931,7 +931,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
           >
             {flatGroups.length === 0 ? (
               <div className="p-2 text-xs text-center" style={{ color: 'var(--text-muted)' }}>
-                请先在左侧边栏创建分组
+                请先在左侧栏新建分组
               </div>
             ) : (
               flatGroups.map((g) => {
@@ -1008,12 +1008,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
 
         <div className="pt-1">
           <div className="text-xs mb-1.5" style={{ color: 'var(--text-muted)' }}>
-            本地物理路径（索引原址）
+            文件路径
           </div>
           <div
             onClick={async () => {
               await window.api.system.copyPath(asset.filePath)
-              showToast('已复制物理路径', 'success')
+              showToast('已复制文件路径', 'success')
             }}
             className="p-2.5 rounded-lg border text-xs font-mono break-all cursor-pointer hover:border-[var(--accent)] transition-colors select-text"
             style={{
@@ -1021,7 +1021,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-secondary)'
             }}
-            title="点击复制完整路径"
+            title="点击复制文件路径"
           >
             {asset.filePath}
           </div>

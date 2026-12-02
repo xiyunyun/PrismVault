@@ -656,10 +656,10 @@ export const CadPreview: React.FC<CadPreviewProps> = ({
           <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
             <RefreshCw className="w-7 h-7 animate-spin" style={{ color: 'var(--accent)' }} />
             <div className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-              正在后台线程解析 CAD 图纸（{asset.ext.toUpperCase()}）...
+              正在解析 CAD 图纸（{asset.ext.toUpperCase()}）...
             </div>
             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              独立工作线程离线解析，主界面保持流畅可随时切换
+              解析期间界面保持流畅，可随时切换其他文件
             </div>
           </div>
         ) : !data || !data.ok ? (
@@ -680,7 +680,7 @@ export const CadPreview: React.FC<CadPreviewProps> = ({
                 style={{ backgroundColor: 'var(--accent-solid)' }}
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>用系统默认 CAD 软件打开</span>
+                <span>用默认 CAD 软件打开</span>
               </button>
             </div>
           </div>
@@ -697,7 +697,7 @@ export const CadPreview: React.FC<CadPreviewProps> = ({
               />
             ) : (
               <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                当前图层无可显示矢量图元
+                当前图层暂无可显示的图形
               </div>
             )}
 

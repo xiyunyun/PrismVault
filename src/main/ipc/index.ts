@@ -30,6 +30,7 @@ import {
   getAssetFilePathsByRootId,
   getAssetsMissingThumbs,
   getAssetThumbRefsByRootId,
+  getGroupPreviewThumbs,
   getLibraryStats,
   getMissing3DModelThumbs,
   getMissingAssetIds,
@@ -70,9 +71,11 @@ import { inspectEagleLibrary, migrateFromEagle } from '../indexer/eagleMigrator'
 import { convertImageAssets } from '../indexer/imageConverter'
 import {
   assignAssetsToGroupsWithDiskSync,
+  convertVirtualGroupToPhysical,
   createGroupWithDiskSync,
   deleteGroupWithDiskSync,
   reorderGroupWithDiskSync,
+  resolveCustomPhysicalBaseDir,
   updateGroupWithDiskSync
 } from '../indexer/structuredGroupSync'
 import {
@@ -164,10 +167,10 @@ function assertNonOverlappingUserRoot(dirPath: string): void {
   const overlap = findOverlappingSourceRoot(dirPath, getClipboardDir())
   if (!overlap || overlap.kind === 'exact') return
   if (overlap.kind === 'inside_existing') {
-    throw new Error(`该目录已包含在现有索引源「${overlap.existing.alias}」内，无需重复挂载`)
+    throw new Error(`该文件夹已包含在现有素材文件夹「${overlap.existing.alias}」内，无需重复添加`)
   }
   throw new Error(
-    `该目录包含已挂载的子目录「${overlap.existing.alias}」，请先移除该子目录源再挂载上级目录`
+    `该文件夹包含已添加的子文件夹「${overlap.existing.alias}」，请先移除该子文件夹再添加上级文件夹`
   )
 }
 
@@ -711,11 +714,27 @@ export function registerIpcHandlers(): void {
   // ===================== Groups =====================
   ipcMain.handle('groups:listTree', () => listGroupTree())
 
-  ipcMain.handle('groups:create', async (_e, data: { name: string; parentId?: number | null; color?: string }) => {
-    const created = await createGroupWithDiskSync(data)
-    broadcast('event:assets-changed')
-    return created
-  })
+  ipcMain.handle('groups:getPreviewThumbs', (_e, groupIds: number[], limitPerGroup?: number) =>
+    getGroupPreviewThumbs(groupIds, limitPerGroup)
+  )
+
+  ipcMain.handle(
+    'groups:create',
+    async (
+      _e,
+      data: {
+        name: string
+        parentId?: number | null
+        color?: string
+        storageMode?: 'virtual' | 'physical'
+        physicalBaseDir?: string
+      }
+    ) => {
+      const created = await createGroupWithDiskSync(data)
+      broadcast('event:assets-changed')
+      return created
+    }
+  )
 
   ipcMain.handle(
     'groups:update',
@@ -739,15 +758,46 @@ export function registerIpcHandlers(): void {
     broadcast('event:assets-changed')
   })
 
-  ipcMain.handle('groups:assignAssets', async (_e, assetIds: number[], groupIds: number[]) => {
-    await assignAssetsToGroupsWithDiskSync(assetIds, groupIds)
-    broadcast('event:assets-changed')
-  })
+  ipcMain.handle(
+    'groups:assignAssets',
+    async (
+      _e,
+      assetIds: number[],
+      groupIds: number[],
+      opts?: { mode?: 'move' | 'copy'; sourceGroupId?: number | null }
+    ) => {
+      await assignAssetsToGroupsWithDiskSync(assetIds, groupIds, opts)
+      broadcast('event:assets-changed')
+    }
+  )
 
   ipcMain.handle('groups:unassignAssets', (_e, assetIds: number[], groupIds: number[]) => {
     unassignAssetsFromGroups(assetIds, groupIds)
     broadcast('event:assets-changed')
   })
+
+  ipcMain.handle('groups:pickPhysicalBaseDir', async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const current = getAllSettings().customPhysicalGroupBaseDir
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择自定义实体文件夹的本地存放目录',
+      defaultPath: current && fs.existsSync(current) ? current : undefined,
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return resolveCustomPhysicalBaseDir(result.filePaths[0])
+  })
+
+  ipcMain.handle(
+    'groups:convertToPhysical',
+    async (_e, opts: { groupId: number; baseDir: string; fileAction: 'copy' | 'move' }) => {
+      const res = await convertVirtualGroupToPhysical(opts)
+      if (res.ok) {
+        broadcast('event:assets-changed')
+      }
+      return res
+    }
+  )
 
   // ===================== Settings & Maintenance =====================
   ipcMain.handle('settings:getAll', () => {
@@ -1149,9 +1199,11 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('updater:openReleasesPage', () => cloudUpdater.openReleasesPage())
 
   // ===================== Clipboard & Drag-Drop Multi-File Import =====================
-  ipcMain.handle('clipboard:inspect', () => inspectClipboard())
+  ipcMain.handle('clipboard:inspect', (_e, targetGroupId?: number | null) => inspectClipboard(targetGroupId))
 
-  ipcMain.handle('clipboard:inspectPaths', (_e, paths: string[]) => inspectImportPaths(paths))
+  ipcMain.handle('clipboard:inspectPaths', (_e, paths: string[], targetGroupId?: number | null) =>
+    inspectImportPaths(paths, targetGroupId)
+  )
 
   ipcMain.handle(
     'clipboard:commitImport',
