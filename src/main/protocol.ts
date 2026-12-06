@@ -5,7 +5,7 @@ import { Readable } from 'stream'
 import { protocol } from 'electron'
 import sharp from 'sharp'
 import { getThumbCacheDir } from './db'
-import { getAssetById, getSourceRootById } from './db/repositories'
+import { getAllSettings, getAssetById, getSourceRootById } from './db/repositories'
 import { getMimeType, isPsdExt, needsTranscodedImagePreview, type MediaType } from '@shared/mediaTypes'
 import { renderPsdToWebp } from './indexer/psd'
 
@@ -191,8 +191,34 @@ export function registerMediaProtocol(): void {
   protocol.handle(MEDIA_SCHEME, async (request) => {
     try {
       const url = new URL(request.url)
-      const host = url.hostname // 'file', 'thumb', or 'asset-<id>'
+      const host = url.hostname // 'file', 'thumb', 'custom-bg', or 'asset-<id>'
       const rawParam = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+
+      if (host === 'custom-bg') {
+        const bgPath = (getAllSettings().customBgPath || '').trim()
+        if (!bgPath) {
+          return new Response('Custom background not configured', { status: 404 })
+        }
+        const resolvedBg = path.resolve(bgPath)
+        const stat = await statFileAsync(resolvedBg)
+        if (!stat) {
+          return new Response('Custom background not found', { status: 404 })
+        }
+        const ext = path.extname(resolvedBg).toLowerCase()
+        const allowedBgExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif', '.bmp', '.svg'])
+        if (!allowedBgExts.has(ext)) {
+          return new Response('Unsupported background image format', { status: 415 })
+        }
+        return new Response(createSafeFileStream(resolvedBg), {
+          status: 200,
+          headers: {
+            'Content-Type': getMimeType(ext),
+            'Content-Length': String(stat.size),
+            'Cache-Control': 'no-cache',
+            'Access-Control-Allow-Origin': '*'
+          }
+        })
+      }
 
       if (host === 'thumb') {
         const thumbPath = resolveSafeThumbPath(rawParam)

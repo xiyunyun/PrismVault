@@ -1432,7 +1432,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
           >
             <div className="flex items-center gap-1">
               <span className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                分组
+                用户分组
               </span>
               <StructuredGroupInfoTooltip />
               {totalGroupCount > 0 && (
@@ -1632,7 +1632,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               style={{ color: 'var(--text-muted)' }}
             >
               {sourcesExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-              <span>素材文件夹</span>
+              <span>索引文件夹</span>
             </button>
             <div className="flex items-center gap-0.5">
               {rootIds.length > 1 && (
@@ -1651,7 +1651,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                 onClick={handleAddSource}
                 className="p-1 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
-                title="添加素材文件夹"
+                title="添加索引文件夹"
               >
                 <Plus className="w-4 h-4" />
               </button>
@@ -1733,7 +1733,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
                             handleRemoveSource(src)
                           }}
                           className="p-1 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
-                          title={src.isClipboardRoot ? '移除剪贴板导入目录...' : '移除素材文件夹（不删原文件）'}
+                          title={src.isClipboardRoot ? '移除剪贴板导入目录...' : '移除索引文件夹（不删原文件）'}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -2061,7 +2061,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
               <span>
                 {sourceContextMenu.source.isClipboardRoot
                   ? '移除剪贴板导入目录...'
-                  : '移除素材文件夹（不删原文件）'}
+                  : '移除索引文件夹（不删原文件）'}
               </span>
             </button>
           </div>,

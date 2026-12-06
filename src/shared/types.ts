@@ -247,6 +247,13 @@ export interface ThumbProgress {
   pending: number
 }
 
+export interface TrashProgress {
+  running: boolean
+  processed: number
+  total: number
+  phase: 'trashing' | 'cleaning'
+}
+
 export interface ScanProgress {
   running: boolean
   rootId?: number
@@ -263,6 +270,9 @@ export interface AppSettings {
   theme: 'dark' | 'light'
   backdropStyle: BackdropStyle
   backdropMotion: boolean
+  customBgPath: string
+  customBgOpacity: number
+  customBgBlur: number
   fontFamily: string
   fontSize: number
   viewMode: ViewMode
@@ -291,7 +301,21 @@ export interface AppSettings {
   groupDragDropPolicy: GroupDragDropPolicy
   customGroupCreationMode: CustomGroupCreationMode
   customPhysicalGroupBaseDir: string
+  webClipperEnabled: boolean
+  webClipperPort: number
+  webClipperAutoNote: boolean
+  webClipperDefaultGroupId: number | null
   lastSeenVersion: string
+}
+
+export interface WebClipperStatus {
+  running: boolean
+  port: number
+  error: string | null
+  lastPingAt: number | null
+  lastImportAt: number | null
+  sessionImportedCount: number
+  extensionDir: string
 }
 
 export type AppInstallType = 'installer' | 'portable' | 'dev'
@@ -388,6 +412,35 @@ export interface ImageConvertResult {
   skipped: number
   failed: Array<{ fileName: string; error: string }>
   createdAssetIds: number[]
+  trashedOriginals: number
+}
+
+export type ImageResizeMode = 'dimensions' | 'percent' | 'long_edge' | 'short_edge'
+export type ImageResizeFit = 'inside' | 'fill' | 'cover'
+
+export interface ImageResizeOptions {
+  assetIds: number[]
+  mode: ImageResizeMode
+  width?: number
+  height?: number
+  keepAspectRatio: boolean
+  fit?: ImageResizeFit
+  percent?: number
+  edgeLength?: number
+  withoutEnlargement: boolean
+  quality: number
+  outputMode: 'same_dir' | 'custom_dir' | 'overwrite'
+  outputDir?: string
+  copyMetadata: boolean
+  trashOriginal: boolean
+}
+
+export interface ImageResizeResult {
+  resized: number
+  skipped: number
+  failed: Array<{ fileName: string; error: string }>
+  createdAssetIds: number[]
+  updatedAssetIds: number[]
   trashedOriginals: number
 }
 
@@ -528,6 +581,7 @@ export interface XiyunApi {
     ) => Promise<string | null>
     getMissingModelThumbs: () => Promise<MissingModelThumbItem[]>
     convertImages: (opts: ImageConvertOptions) => Promise<ImageConvertResult>
+    resizeImages: (opts: ImageResizeOptions) => Promise<ImageResizeResult>
     pickConvertOutputDir: () => Promise<string | null>
   }
   groups: {
@@ -569,6 +623,7 @@ export interface XiyunApi {
     resetThumbCacheDir: () => Promise<MoveThumbCacheResult | null>
     exportDbBackup: () => Promise<string | null>
     pickFfmpegPath: () => Promise<string | null>
+    pickCustomBgImage: () => Promise<string | null>
   }
   system: {
     revealInExplorer: (filePath: string) => Promise<void>
@@ -580,6 +635,10 @@ export interface XiyunApi {
     checkFfmpeg: () => Promise<FfmpegStatus>
     getPathForFile: (file: File) => string
     getAppInfo: () => Promise<AppInfo>
+    windowMinimize: () => Promise<void>
+    windowToggleMaximize: () => Promise<boolean>
+    windowClose: () => Promise<void>
+    windowIsMaximized: () => Promise<boolean>
   }
   quickSearch: {
     hide: () => Promise<void>
@@ -611,6 +670,11 @@ export interface XiyunApi {
     pickTargetDir: () => Promise<string | null>
     migrate: (opts: { eagleDir: string; targetDir: string; deleteOriginals: boolean }) => Promise<EagleMigrationResult>
   }
+  webClipper: {
+    getStatus: () => Promise<WebClipperStatus>
+    restart: () => Promise<WebClipperStatus>
+    openExtensionFolder: () => Promise<{ ok: boolean; path: string }>
+  }
   events: {
     onScanProgress: (cb: (progress: ScanProgress) => void) => () => void
     onThumbReady: (
@@ -629,5 +693,8 @@ export interface XiyunApi {
     onFocusAsset: (cb: (assetId: number) => void) => () => void
     onDragOutEnded: (cb: () => void) => () => void
     onQuickSearchOpened: (cb: () => void) => () => void
+    onWindowMaximized: (cb: (maximized: boolean) => void) => () => void
+    onWebClipperImported: (cb: (info: { count: number; label: string }) => void) => () => void
+    onTrashProgress: (cb: (progress: TrashProgress) => void) => () => void
   }
 }

@@ -4,6 +4,12 @@ export function getFileMediaUrl(assetId: number): string {
   return `xiyun-media://file/${assetId}`
 }
 
+export function getCustomBgMediaUrl(customBgPath: string | null | undefined): string | null {
+  const trimmed = (customBgPath || '').trim()
+  if (!trimmed) return null
+  return `xiyun-media://custom-bg?p=${encodeURIComponent(trimmed)}`
+}
+
 /**
  * Returns a companion-aware URL (`xiyun-media://asset-<id>/<fileName>`) so Three.js
  * loaders (OBJ/MTL/FBX/GLTF) can automatically resolve relative `.mtl` and texture files.

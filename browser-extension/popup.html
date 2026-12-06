@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PrismVault 棱镜匣素材采集</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- Header -->
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon32.png" alt="PrismVault" class="brand-icon" />
+          <div class="brand-text">
+            <div class="brand-title">PrismVault 棱镜匣</div>
+            <div id="conn-badge" class="conn-badge offline">
+              <span class="conn-dot"></span>
+              <span id="conn-text">正在连接...</span>
+            </div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-focus" class="icon-btn" title="唤起 PrismVault 主窗口">↗</button>
+          <button id="btn-settings" class="icon-btn" title="扩展设置">⚙</button>
+        </div>
+      </header>
+
+      <!-- Inline Settings Drawer -->
+      <section id="settings-drawer" class="settings-drawer hidden">
+        <div class="setting-row">
+          <label for="input-port">本地端口</label>
+          <div class="port-group">
+            <input id="input-port" type="number" min="1024" max="65535" value="39876" />
+            <button id="btn-save-port" class="btn-sm primary">保存并重连</button>
+          </div>
+        </div>
+        <label class="setting-toggle">
+          <span>网页拖拽图片弹出「快速归组条」</span>
+          <input id="toggle-drag-dock" type="checkbox" checked />
+        </label>
+      </section>
+
+      <!-- Target Group Picker -->
+      <section class="group-bar">
+        <label class="group-label" for="select-group">目标分组</label>
+        <select id="select-group" class="group-select">
+          <option value="">默认位置（未分类 / 默认导入目录）</option>
+        </select>
+        <button id="btn-refresh-groups" class="btn-sm" title="刷新分组列表">刷新</button>
+      </section>
+
+      <!-- Quick Capture Actions -->
+      <section class="quick-actions">
+        <button id="btn-capture-visible" class="action-btn">📸 截取可见区</button>
+        <button id="btn-capture-region" class="action-btn">✂️ 框选截图</button>
+        <button id="btn-rescan" class="action-btn">🔍 重新嗅探</button>
+      </section>
+
+      <!-- Filter Bar -->
+      <section class="filter-bar">
+        <div class="tabs">
+          <button class="tab active" data-filter="all">全部 <span id="cnt-all">0</span></button>
+          <button class="tab" data-filter="image">图片 <span id="cnt-image">0</span></button>
+          <button class="tab" data-filter="gif">GIF <span id="cnt-gif">0</span></button>
+          <button class="tab" data-filter="video">视频 <span id="cnt-video">0</span></button>
+        </div>
+        <div class="filter-tools">
+          <label class="small-check" title="自动过滤掉宽和高都小于 120px 的小图标或按钮">
+            <input id="toggle-hide-small" type="checkbox" checked />
+            <span>隐藏小图</span>
+          </label>
+          <button id="btn-select-all" class="link-btn">全选</button>
+        </div>
+      </section>
+
+      <!-- Media Grid -->
+      <main id="media-grid" class="media-grid">
+        <div class="empty-state">正在嗅探当前页面的图片、GIF 与视频...</div>
+      </main>
+
+      <!-- Footer -->
+      <footer class="footer">
+        <div id="status-msg" class="status-msg">勾选素材可批量导入</div>
+        <button id="btn-import" class="import-btn" disabled>导入已选 (0)</button>
+      </footer>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

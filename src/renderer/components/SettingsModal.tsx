@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   CloudDownload,
+  Copy,
   Database,
   Download,
   ExternalLink,
@@ -21,12 +22,14 @@ import {
   Globe,
   HardDrive,
   Heart,
+  Image as ImageIcon,
   Info,
   Moon,
   Mouse,
   PackageCheck,
   Palette,
   Power,
+  Puzzle,
   RefreshCw,
   RotateCcw,
   Scale,
@@ -41,6 +44,7 @@ import {
 } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { FONT_PRESETS, FONT_SIZE_PRESETS } from '../utils/fonts'
+import { flattenGroupTree, getCustomBgMediaUrl } from '../utils/mediaUrl'
 import { formatDateTime, formatFileSize } from '@shared/mediaTypes'
 import { AppLogo } from './AppLogo'
 import { StructuredGroupInfoTooltip } from './StructuredGroupInfoTooltip'
@@ -55,7 +59,8 @@ import type {
   FfmpegStatus,
   GridAspectRatio,
   GridFitMode,
-  GroupDragDropPolicy
+  GroupDragDropPolicy,
+  WebClipperStatus
 } from '@shared/types'
 
 const OPEN_SOURCE_DEPS = [
@@ -82,6 +87,7 @@ export const SettingsModal: React.FC = () => {
     settings,
     updateSettings,
     sources,
+    groups,
     appInfo,
     updateState,
     setUpdateState,
@@ -98,6 +104,7 @@ export const SettingsModal: React.FC = () => {
       settings: s.settings,
       updateSettings: s.updateSettings,
       sources: s.sources,
+      groups: s.groups,
       appInfo: s.appInfo,
       updateState: s.updateState,
       setUpdateState: s.setUpdateState,
@@ -109,10 +116,12 @@ export const SettingsModal: React.FC = () => {
     }))
   )
 
-  const [tab, setTab] = useState<'sources' | 'media' | 'controls' | 'appearance' | 'about'>('sources')
+  const [tab, setTab] = useState<'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about'>('sources')
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [clipboardStats, setClipboardStats] = useState<ClipboardStats | null>(null)
   const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null)
+  const [webClipperStatus, setWebClipperStatus] = useState<WebClipperStatus | null>(null)
+  const [clipperPortDraft, setClipperPortDraft] = useState('39876')
   const [editingIgnoreId, setEditingIgnoreId] = useState<number | null>(null)
   const [ignoreDraft, setIgnoreDraft] = useState('')
   const [customFontDraft, setCustomFontDraft] = useState('')
@@ -121,7 +130,7 @@ export const SettingsModal: React.FC = () => {
   const [movingClipboard, setMovingClipboard] = useState(false)
   const [shortcutError, setShortcutError] = useState<string | null>(null)
 
-  const displayVersion = appInfo?.version || updateState?.currentVersion || '0.8.0'
+  const displayVersion = appInfo?.version || updateState?.currentVersion || '1.0.0'
   const installTypeLabel =
     (appInfo?.installType || updateState?.installType) === 'installer'
       ? '安装版'
@@ -157,21 +166,24 @@ export const SettingsModal: React.FC = () => {
       const isPreset = FONT_PRESETS.some((p) => p.id === settings.fontFamily)
       setCustomFontDraft(isPreset ? '' : settings.fontFamily)
       setMirrorDraft(settings.updateMirrorUrl || '')
+      setClipperPortDraft(String(settings.webClipperPort || 39876))
       loadSystemStats()
     }
   }, [settingsOpen, settingsInitialTab])
 
   const loadSystemStats = async () => {
-    const [cs, cbStats, ff, qsStatus] = await Promise.all([
+    const [cs, cbStats, ff, qsStatus, wcStatus] = await Promise.all([
       window.api.settings.getCacheStats(),
       window.api.clipboard.getStats(),
       window.api.system.checkFfmpeg(),
-      window.api.quickSearch.getShortcutStatus()
+      window.api.quickSearch.getShortcutStatus(),
+      window.api.webClipper.getStatus()
     ])
     setCacheStats(cs)
     setClipboardStats(cbStats)
     setFfmpegStatus(ff)
     setShortcutError(qsStatus.error)
+    setWebClipperStatus(wcStatus)
   }
 
   const handleStartEagleWizard = async () => {
@@ -308,6 +320,7 @@ export const SettingsModal: React.FC = () => {
             { id: 'sources' as const, label: '文件夹与分组', icon: HardDrive },
             { id: 'media' as const, label: '媒体与缓存', icon: Database },
             { id: 'controls' as const, label: '操作与交互', icon: Mouse },
+            { id: 'webclipper' as const, label: '浏览器插件', icon: Puzzle },
             { id: 'appearance' as const, label: '外观与字体', icon: Palette },
             { id: 'about' as const, label: '关于 PrismVault', icon: Info }
           ].map((item) => {
@@ -352,9 +365,10 @@ export const SettingsModal: React.FC = () => {
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             <h3 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-              {tab === 'sources' && '素材文件夹与分组设置'}
+              {tab === 'sources' && '索引文件夹与分组设置'}
               {tab === 'media' && '媒体解析与缓存存储'}
               {tab === 'controls' && '交互方式与日常操作习惯'}
+              {tab === 'webclipper' && '浏览器素材采集插件（Edge / Chrome）'}
               {tab === 'appearance' && '外观主题、字体与高分屏适配'}
               {tab === 'about' && '关于 PrismVault · 棱镜匣'}
             </h3>
@@ -421,7 +435,7 @@ export const SettingsModal: React.FC = () => {
                     className="rounded-lg border border-dashed p-8 text-center text-sm"
                     style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
                   >
-                    尚未添加任何素材文件夹，点击右上角「添加文件夹」开始。
+                    尚未添加任何索引文件夹，点击右上角「添加文件夹」开始。
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -503,7 +517,7 @@ export const SettingsModal: React.FC = () => {
                               }}
                               className="h-8 w-8 rounded-md border flex items-center justify-center hover:bg-red-500/15 cursor-pointer"
                               style={{ borderColor: 'var(--border-subtle)', color: 'var(--danger)' }}
-                              title={src.isClipboardRoot ? '移除剪贴板导入目录...' : '移除素材文件夹（不删原文件）'}
+                              title={src.isClipboardRoot ? '移除剪贴板导入目录...' : '移除索引文件夹（不删原文件）'}
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -616,7 +630,7 @@ export const SettingsModal: React.FC = () => {
                         启动时自动扫描更新
                       </div>
                       <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        每次打开软件自动检查各素材文件夹的新增、修改与失效文件
+                        每次打开软件自动检查各索引文件夹的新增、修改与失效文件
                       </div>
                     </div>
                     <input
@@ -969,10 +983,10 @@ export const SettingsModal: React.FC = () => {
                     <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
                       <div>
                         <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                          移除素材文件夹时同步清理对应缩略图缓存
+                          移除索引文件夹时同步清理对应缩略图缓存
                         </div>
                         <div className="mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                          开启后，移除素材文件夹会自动清理其生成的缩略图以节省空间；如计划稍后重新添加该文件夹可临时关闭。
+                          开启后，移除索引文件夹会自动清理其生成的缩略图以节省空间；如计划稍后重新添加该文件夹可临时关闭。
                         </div>
                       </div>
                       <input
@@ -1177,7 +1191,7 @@ export const SettingsModal: React.FC = () => {
                           移除剪贴板导入目录时的文件处理
                         </div>
                         <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
-                          仅针对「剪贴板导入」目录生效；其他普通素材文件夹移除时绝不会删除硬盘原文件
+                          仅针对「剪贴板导入」目录生效；其他普通索引文件夹移除时绝不会删除硬盘原文件
                         </div>
                       </div>
                     </div>
@@ -1631,7 +1645,356 @@ export const SettingsModal: React.FC = () => {
               </div>
             )}
 
-            {/* ==================== TAB 4: Appearance & Typography ==================== */}
+            {/* ==================== TAB 4: Browser Extension (Web Clipper) ==================== */}
+            {tab === 'webclipper' && (
+              <div className="space-y-4">
+                {/* Bridge service status & toggle */}
+                <div
+                  className="rounded-lg border p-4 space-y-3"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-sm font-semibold">
+                        <Puzzle className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                        <span>本地采集接收服务</span>
+                        <span
+                          className="text-[0.68rem] px-2 py-0.5 rounded-full font-medium flex items-center gap-1"
+                          style={{
+                            backgroundColor: webClipperStatus?.running
+                              ? 'rgba(16, 185, 129, 0.14)'
+                              : 'rgba(239, 68, 68, 0.14)',
+                            color: webClipperStatus?.running ? 'var(--success)' : 'var(--danger)'
+                          }}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full"
+                            style={{
+                              backgroundColor: webClipperStatus?.running ? 'var(--success)' : 'var(--danger)'
+                            }}
+                          />
+                          {webClipperStatus?.running
+                            ? `运行中 · 127.0.0.1:${webClipperStatus.port}`
+                            : settings.webClipperEnabled === false
+                              ? '已停用'
+                              : '未运行'}
+                        </span>
+                      </div>
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        仅在本地回环地址 <code className="font-mono">127.0.0.1</code> 监听，仅供 Chrome / Edge 扩展发送网页图片、GIF、视频与截图，局域网和外网均无法访问。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const st = await window.api.webClipper.getStatus()
+                        setWebClipperStatus(st)
+                      }}
+                      className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)'
+                      }}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>刷新状态</span>
+                    </button>
+                  </div>
+
+                  {webClipperStatus?.error && (
+                    <div
+                      className="rounded-md border px-3 py-2 text-xs flex items-center gap-2"
+                      style={{
+                        backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                        borderColor: 'rgba(239, 68, 68, 0.35)',
+                        color: 'var(--danger)'
+                      }}
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{webClipperStatus.error}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div
+                      className="rounded-md border px-3 py-2"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
+                        扩展连接状态
+                      </div>
+                      <div className="font-medium mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                        {webClipperStatus?.lastPingAt ? '已建立连接' : '等待扩展连接'}
+                      </div>
+                    </div>
+                    <div
+                      className="rounded-md border px-3 py-2"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
+                        本次启动已采集
+                      </div>
+                      <div className="font-mono font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
+                        {webClipperStatus?.sessionImportedCount ?? 0} 项
+                      </div>
+                    </div>
+                    <div
+                      className="rounded-md border px-3 py-2"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
+                        最近一次采集
+                      </div>
+                      <div className="font-medium mt-0.5 truncate" style={{ color: 'var(--text-primary)' }}>
+                        {webClipperStatus?.lastImportAt ? formatDateTime(webClipperStatus.lastImportAt) : '暂无'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Enable toggle */}
+                  <label
+                    className="flex items-center justify-between gap-3 pt-2.5 border-t cursor-pointer"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                        启用浏览器插件采集服务
+                      </div>
+                      <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
+                        关闭后浏览器插件将无法向棱镜匣发送文件
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.webClipperEnabled !== false}
+                      onChange={async (e) => {
+                        const checked = e.target.checked
+                        await updateSettings({ webClipperEnabled: checked })
+                        const st = await window.api.webClipper.getStatus()
+                        setWebClipperStatus(st)
+                        showToast(checked ? '已开启浏览器采集服务' : '已停用浏览器采集服务')
+                      }}
+                      className="w-4 h-4 accent-[var(--accent-solid)] cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  {/* Port config */}
+                  <div
+                    className="flex items-center justify-between gap-3 pt-2.5 border-t"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                        本地监听端口（默认 39876）
+                      </div>
+                      <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
+                        修改端口后，请在浏览器插件右上角设置中同步改为同一端口
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        type="number"
+                        min={1024}
+                        max={65535}
+                        value={clipperPortDraft}
+                        onChange={(e) => setClipperPortDraft(e.target.value)}
+                        className="w-24 h-8 px-2.5 rounded-md border text-xs font-mono outline-none focus:border-[var(--accent)]"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)'
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const p = Math.round(Number(clipperPortDraft))
+                          if (!Number.isInteger(p) || p < 1024 || p > 65535) {
+                            showToast('端口号需在 1024–65535 之间', 'error')
+                            return
+                          }
+                          await updateSettings({ webClipperPort: p })
+                          const st = await window.api.webClipper.getStatus()
+                          setWebClipperStatus(st)
+                          showToast(st.running ? `采集服务已在端口 ${st.port} 启动` : st.error || '端口切换失败', st.running ? 'success' : 'error')
+                        }}
+                        className="h-8 px-3 rounded-md text-xs font-medium text-white cursor-pointer"
+                        style={{ backgroundColor: 'var(--accent-solid)' }}
+                      >
+                        应用
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Auto-write source URL note */}
+                  <label
+                    className="flex items-center justify-between gap-3 pt-2.5 border-t cursor-pointer"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                        自动将来源网页标题与链接写入素材备注
+                      </div>
+                      <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
+                        后续在棱镜匣查看素材时，点击备注里的链接即可直接跳回原网页
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.webClipperAutoNote !== false}
+                      onChange={(e) => updateSettings({ webClipperAutoNote: e.target.checked })}
+                      className="w-4 h-4 accent-[var(--accent-solid)] cursor-pointer shrink-0"
+                    />
+                  </label>
+
+                  {/* Default target group */}
+                  <div
+                    className="flex items-center justify-between gap-3 pt-2.5 border-t"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                        默认归入的用户分组
+                      </div>
+                      <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
+                        若选择实体文件夹分组，网页采集的文件将直接落盘进该本地目录
+                      </div>
+                    </div>
+                    <select
+                      value={settings.webClipperDefaultGroupId == null ? '' : String(settings.webClipperDefaultGroupId)}
+                      onChange={(e) => {
+                        const raw = e.target.value
+                        updateSettings({ webClipperDefaultGroupId: raw ? Number(raw) : null })
+                      }}
+                      className="h-8 max-w-[220px] px-2.5 rounded-md border text-xs outline-none cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)'
+                      }}
+                    >
+                      <option value="">不指定（放入未分类 / 默认导入目录）</option>
+                      {flattenGroupTree(groups).map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.fullPath}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* One-click Extension folder & Chrome / Edge install guide */}
+                <div
+                  className="rounded-lg border p-4 space-y-3"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                      <Globe className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      <span>安装浏览器扩展（同时兼容 Edge 与 Chrome）</span>
+                    </div>
+                    <span
+                      className="text-[0.68rem] px-2 py-0.5 rounded-full font-medium"
+                      style={{ backgroundColor: 'var(--bg-active)', color: 'var(--accent)' }}
+                    >
+                      Manifest V3
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="flex-1 h-8 px-2.5 rounded-md border text-xs font-mono flex items-center truncate"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)'
+                      }}
+                      title={webClipperStatus?.extensionDir || ''}
+                    >
+                      {webClipperStatus?.extensionDir || '正在定位插件目录...'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await window.api.webClipper.openExtensionFolder()
+                        if (!res.ok) {
+                          showToast(`未找到插件文件夹：${res.path}`, 'error')
+                        }
+                      }}
+                      className="h-8 px-3 rounded-md text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer shrink-0"
+                      style={{ backgroundColor: 'var(--accent-solid)' }}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>打开插件文件夹</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!webClipperStatus?.extensionDir) return
+                        await window.api.system.copyPath(webClipperStatus.extensionDir)
+                        showToast('已复制插件文件夹路径', 'success')
+                      }}
+                      className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1 hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)'
+                      }}
+                      title="复制插件文件夹路径"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>复制路径</span>
+                    </button>
+                  </div>
+
+                  <div
+                    className="rounded-lg border p-3 space-y-2 text-xs leading-relaxed"
+                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      3 步极简安装（Edge / Chrome 通用同一份插件目录）：
+                    </div>
+                    <ol className="list-decimal pl-4 space-y-1">
+                      <li>
+                        在浏览器地址栏输入 <code className="font-mono px-1 py-0.2 rounded bg-[var(--bg-elevated)]">edge://extensions</code>（Edge）或{' '}
+                        <code className="font-mono px-1 py-0.2 rounded bg-[var(--bg-elevated)]">chrome://extensions</code>（Chrome）并回车。
+                      </li>
+                      <li>
+                        打开页面中的 <strong>「开发人员模式」</strong> 开关。
+                      </li>
+                      <li>
+                        点击 <strong>「加载解压缩的扩展 / 加载已解压的扩展程序」</strong>，选择上方打开的 <code className="font-mono">browser-extension</code> 文件夹即可立即使用！
+                      </li>
+                    </ol>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {[
+                      { title: '右键一键采集', desc: '在任意图片、GIF、视频上右键保存到默认目录或最近分组' },
+                      { title: '拖拽快速归组条', desc: '按住网页图片轻轻一拖，底部浮出分组条松手即入库' },
+                      { title: '批量嗅探面板', desc: '点插件图标扫描整页图片/GIF/视频（含 m3u8 流媒体），批量导入' },
+                      { title: '网页截图 & 站点优化', desc: '支持可见区/框选截图，内置 Pixiv、X、花瓣、Pinterest、小红书、微博、B站、ArtStation 高清原图解析' }
+                    ].map((f) => (
+                      <div
+                        key={f.title}
+                        className="rounded-md border p-2.5 space-y-0.5"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                      >
+                        <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {f.title}
+                        </div>
+                        <div className="text-[0.7rem] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                          {f.desc}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ==================== TAB 5: Appearance & Typography ==================== */}
             {tab === 'appearance' && (
               <div className="space-y-4">
                 {/* Theme */}
@@ -1797,6 +2160,152 @@ export const SettingsModal: React.FC = () => {
                       className="w-4 h-4 accent-[var(--accent-solid)] cursor-pointer disabled:opacity-45 shrink-0"
                     />
                   </label>
+                </div>
+
+                {/* Custom Global Canvas Background */}
+                <div
+                  className="rounded-lg border p-4 space-y-3"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                      <ImageIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      <span>自定义全局画布背景</span>
+                    </div>
+                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      固定位于最底层，不遮挡面板与卡片
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="w-24 h-14 rounded-lg border overflow-hidden shrink-0 flex items-center justify-center relative"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: settings.customBgPath ? 'var(--accent)' : 'var(--border-subtle)'
+                      }}
+                    >
+                      {settings.customBgPath ? (
+                        <img
+                          src={getCustomBgMediaUrl(settings.customBgPath) ?? undefined}
+                          alt="自定义背景预览"
+                          className="w-full h-full object-cover"
+                          style={{
+                            opacity: Math.max(0.15, (settings.customBgOpacity ?? 35) / 100),
+                            filter:
+                              (settings.customBgBlur ?? 6) > 0
+                                ? `blur(${Math.min(8, Math.round((settings.customBgBlur ?? 6) / 3))}px)`
+                                : undefined
+                          }}
+                        />
+                      ) : (
+                        <ImageIcon className="w-5 h-5 opacity-40" style={{ color: 'var(--text-muted)' }} />
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div
+                        className="text-xs font-mono truncate"
+                        style={{ color: settings.customBgPath ? 'var(--text-primary)' : 'var(--text-muted)' }}
+                        title={settings.customBgPath || '尚未设置自定义背景图片'}
+                      >
+                        {settings.customBgPath ? settings.customBgPath : '尚未设置自定义背景图片（支持 PNG / JPG / WebP / GIF）'}
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const picked = await window.api.settings.pickCustomBgImage()
+                            if (picked) {
+                              await updateSettings({ customBgPath: picked })
+                              showToast('已应用自定义全局背景', 'success')
+                            }
+                          }}
+                          className="h-8 px-3 rounded-md text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer hover:opacity-95"
+                          style={{ backgroundColor: 'var(--accent-solid)' }}
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          <span>{settings.customBgPath ? '更换背景图片' : '选择背景图片'}</span>
+                        </button>
+                        {settings.customBgPath && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await updateSettings({ customBgPath: '' })
+                              showToast('已清除自定义背景')
+                            }}
+                            className="h-8 px-3 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-secondary)'
+                            }}
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>清除背景</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Opacity & Blur sliders */}
+                  <div
+                    className={`grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2.5 border-t ${
+                      settings.customBgPath ? '' : 'opacity-50 pointer-events-none'
+                    }`}
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                          背景不透明度
+                        </span>
+                        <span className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                          {settings.customBgOpacity ?? 35}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={100}
+                        step={1}
+                        value={settings.customBgOpacity ?? 35}
+                        onChange={(e) => updateSettings({ customBgOpacity: Number(e.target.value) })}
+                        className="w-full accent-[var(--accent-solid)] cursor-pointer"
+                      />
+                      <div className="flex justify-between text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
+                        <span>5%（极淡）</span>
+                        <span>50%</span>
+                        <span>100%（清晰）</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                          背景模糊度
+                        </span>
+                        <span className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                          {settings.customBgBlur ?? 6} px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={40}
+                        step={1}
+                        value={settings.customBgBlur ?? 6}
+                        onChange={(e) => updateSettings({ customBgBlur: Number(e.target.value) })}
+                        className="w-full accent-[var(--accent-solid)] cursor-pointer"
+                      />
+                      <div className="flex justify-between text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
+                        <span>0px（原图清晰）</span>
+                        <span>20px</span>
+                        <span>40px（重度柔焦）</span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Font Size (4K High-DPI Friendly) */}

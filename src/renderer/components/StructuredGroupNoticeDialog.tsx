@@ -80,7 +80,7 @@ export const StructuredGroupNoticeDialog: React.FC = () => {
             </div>
 
             <div className="text-[0.72rem]" style={{ color: 'var(--text-muted)' }}>
-              此提示仅显示一次，之后可随时将鼠标移到左侧「分组」旁的感叹号上查看。
+              此提示仅显示一次，之后可随时将鼠标移到左侧「用户分组」旁的感叹号上查看。
             </div>
           </div>
         </div>

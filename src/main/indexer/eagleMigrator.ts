@@ -1,7 +1,7 @@
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
-import { shell } from 'electron'
+import { trashItemsBatch } from '../utils/batchTrash'
 import { getDb } from '../db'
 import {
   assignAssetsToGroups,
@@ -304,6 +304,7 @@ export async function migrateFromEagle(
   onProgress({ ...progress })
 
   let deletedOriginals = 0
+  const infoDirsToTrash: string[] = []
   let lastEmitAt = Date.now()
 
   const insertStmt = db.prepare(
@@ -446,14 +447,9 @@ export async function migrateFromEagle(
         duration
       })
 
-      // Optionally remove original Eagle item folder (safely via Windows Recycle Bin AFTER copy verification)
+      // Optionally queue original Eagle item folder for native batch Recycle Bin removal AFTER copy verification
       if (opts.deleteOriginals) {
-        try {
-          await shell.trashItem(infoDir)
-          deletedOriginals++
-        } catch {
-          // Keep going safely if OS lock prevents trashing one folder
-        }
+        infoDirsToTrash.push(infoDir)
       }
 
       progress.imported++
@@ -469,6 +465,11 @@ export async function migrateFromEagle(
       lastEmitAt = now
       onProgress({ ...progress })
     }
+  }
+
+  if (opts.deleteOriginals && infoDirsToTrash.length > 0) {
+    const batchRes = await trashItemsBatch(infoDirsToTrash)
+    deletedOriginals = batchRes.succeeded.size
   }
 
   updateSourceRoot(sourceRoot.id, { lastScannedAt: Date.now() })

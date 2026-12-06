@@ -22,6 +22,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  Scaling,
   StickyNote,
   Tag,
   Trash2,
@@ -54,6 +55,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
     previewAssetId,
     setPreviewAssetId,
     openImageConvert,
+    openImageResize,
     toggleFavorite,
     setColorHex,
     updateAssetNoteLocal,
@@ -69,6 +71,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
       previewAssetId: s.previewAssetId,
       setPreviewAssetId: s.setPreviewAssetId,
       openImageConvert: s.openImageConvert,
+      openImageResize: s.openImageResize,
       toggleFavorite: s.toggleFavorite,
       setColorHex: s.setColorHex,
       updateAssetNoteLocal: s.updateAssetNoteLocal,
@@ -417,15 +420,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
 
         <section className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
           {selectedAssets.every((a) => a.mediaType === 'image') && (
-            <button
-              type="button"
-              onClick={() => openImageConvert(ids)}
-              className="w-full h-9 rounded-md border text-xs font-medium flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
-              style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>批量转换图片格式 ({ids.length} 张)...</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => openImageConvert(ids)}
+                className="w-full h-9 rounded-md border text-xs font-medium flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>批量转换图片格式 ({ids.length} 张)...</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openImageResize(ids)}
+                className="w-full h-9 rounded-md border text-xs font-medium flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+              >
+                <Scaling className="w-3.5 h-3.5" />
+                <span>批量修改图片尺寸 ({ids.length} 张)...</span>
+              </button>
+            </>
           )}
           {selectedAssets.every((a) => a.status === 'hidden') ? (
             <button
@@ -744,20 +758,36 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
         </div>
 
         {asset.mediaType === 'image' && (
-          <button
-            type="button"
-            onClick={() => openImageConvert([asset.id])}
-            className="w-full h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--accent)'
-            }}
-            title="转换图片格式为 JPG / PNG / WebP / AVIF / TIFF"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>转换图片格式...</span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => openImageConvert([asset.id])}
+              className="w-full h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--accent)'
+              }}
+              title="转换图片格式为 JPG / PNG / WebP / AVIF / TIFF"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>转换图片格式...</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openImageResize([asset.id])}
+              className="w-full h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--accent)'
+              }}
+              title="调整图片像素尺寸或按比例缩放"
+            >
+              <Scaling className="w-3.5 h-3.5" />
+              <span>修改图片尺寸...</span>
+            </button>
+          </>
         )}
 
         {asset.status === 'hidden' && (

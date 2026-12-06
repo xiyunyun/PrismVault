@@ -49,6 +49,24 @@ export const TitleBar: React.FC = () => {
   )
 
   const [localSearch, setLocalSearch] = useState(search)
+  const [isMaximized, setIsMaximized] = useState(false)
+
+  useEffect(() => {
+    let mounted = true
+    window.api.system
+      .windowIsMaximized()
+      .then((max) => {
+        if (mounted) setIsMaximized(Boolean(max))
+      })
+      .catch(() => undefined)
+    const unsub = window.api.events.onWindowMaximized((max) => {
+      setIsMaximized(Boolean(max))
+    })
+    return () => {
+      mounted = false
+      unsub()
+    }
+  }, [])
 
   useEffect(() => {
     setLocalSearch(search)
@@ -65,7 +83,7 @@ export const TitleBar: React.FC = () => {
 
   const handleScanAll = async () => {
     if (scanProgress.running) return
-    showToast('正在扫描素材文件夹更新...')
+    showToast('正在扫描索引文件夹更新...')
     await window.api.sources.scan()
   }
 
@@ -79,7 +97,7 @@ export const TitleBar: React.FC = () => {
 
   return (
     <header
-      className="prism-glass-titlebar app-drag-region h-[42px] shrink-0 flex items-center justify-between gap-3 pl-3 pr-[146px] border-b select-none"
+      className="prism-glass-titlebar app-drag-region h-[42px] shrink-0 flex items-center justify-between gap-3 pl-3 pr-0 border-b select-none"
       style={{
         borderColor: 'var(--border-subtle)'
       }}
@@ -179,53 +197,131 @@ export const TitleBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Right: Quick actions + Right Inspector Toggle (leaving clean room for Win11 caption controls) */}
-      <div className="app-no-drag flex items-center gap-1 shrink-0">
-        <button
-          type="button"
-          onClick={handleAddSource}
-          className="h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-          style={{ color: 'var(--text-secondary)' }}
-          title="添加本地素材文件夹（不复制原文件）"
-        >
-          <FolderPlus className="w-4 h-4" />
-          <span className="hidden lg:inline">添加文件夹</span>
-        </button>
+      {/* Right: Quick actions + Right Inspector Toggle + Native-style WinUI 3 Window Controls */}
+      <div className="app-no-drag flex items-center h-full shrink-0">
+        <div className="flex items-center gap-1 pr-2">
+          <button
+            type="button"
+            onClick={handleAddSource}
+            className="h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            style={{ color: 'var(--text-secondary)' }}
+            title="添加本地索引文件夹（不复制原文件）"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span className="hidden lg:inline">添加文件夹</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={handleScanAll}
-          disabled={scanProgress.running}
-          className="h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-60 cursor-pointer transition-colors"
-          style={{ color: 'var(--text-secondary)' }}
-          title="重新扫描全部素材文件夹"
-        >
-          <RefreshCw className={`w-4 h-4 ${scanProgress.running ? 'animate-spin text-[var(--accent)]' : ''}`} />
-          <span className="hidden xl:inline">{scanProgress.running ? '扫描中' : '扫描更新'}</span>
-        </button>
+          <button
+            type="button"
+            onClick={handleScanAll}
+            disabled={scanProgress.running}
+            className="h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-60 cursor-pointer transition-colors"
+            style={{ color: 'var(--text-secondary)' }}
+            title="重新扫描全部索引文件夹"
+          >
+            <RefreshCw className={`w-4 h-4 ${scanProgress.running ? 'animate-spin text-[var(--accent)]' : ''}`} />
+            <span className="hidden xl:inline">{scanProgress.running ? '扫描中' : '扫描更新'}</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => updateSettings({ theme: theme === 'dark' ? 'light' : 'dark' })}
-          className="h-8 w-8 rounded-md flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-          style={{ color: 'var(--text-secondary)' }}
-          title={theme === 'dark' ? '切换为浅色模式' : '切换为深色模式'}
-        >
-          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-        </button>
+          <button
+            type="button"
+            onClick={() => updateSettings({ theme: theme === 'dark' ? 'light' : 'dark' })}
+            className="h-8 w-8 rounded-md flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            style={{ color: 'var(--text-secondary)' }}
+            title={theme === 'dark' ? '切换为浅色模式' : '切换为深色模式'}
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
 
-        <button
-          type="button"
-          onClick={toggleRightPanel}
-          className="h-8 w-8 rounded-md flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-          style={{
-            backgroundColor: rightPanelOpen ? 'var(--bg-active)' : 'transparent',
-            color: rightPanelOpen ? 'var(--accent)' : 'var(--text-secondary)'
-          }}
-          title={rightPanelOpen ? '收起右侧信息栏' : '展开右侧信息栏'}
+          <button
+            type="button"
+            onClick={toggleRightPanel}
+            className="h-8 w-8 rounded-md flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            style={{
+              backgroundColor: rightPanelOpen ? 'var(--bg-active)' : 'transparent',
+              color: rightPanelOpen ? 'var(--accent)' : 'var(--text-secondary)'
+            }}
+            title={rightPanelOpen ? '收起右侧信息栏' : '展开右侧信息栏'}
+          >
+            <PanelRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Custom WinUI 3 Window Caption Controls (consistent crisp hover on Minimize / Maximize / Close) */}
+        <div
+          className="h-full flex items-stretch border-l"
+          style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <PanelRight className="w-4 h-4" />
-        </button>
+          <button
+            type="button"
+            onClick={() => window.api.system.windowMinimize()}
+            className="prism-win-btn w-[46px] h-full flex items-center justify-center cursor-pointer transition-colors"
+            title="最小化"
+            aria-label="最小化"
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <path d="M1 5.5H9" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const next = await window.api.system.windowToggleMaximize()
+              setIsMaximized(Boolean(next))
+            }}
+            className="prism-win-btn w-[46px] h-full flex items-center justify-center cursor-pointer transition-colors"
+            title={isMaximized ? '向下还原' : '最大化'}
+            aria-label={isMaximized ? '向下还原' : '最大化'}
+          >
+            {isMaximized ? (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <path
+                  d="M3 2.5V1.5C3 1.22 3.22 1 3.5 1H8.5C8.78 1 9 1.22 9 1.5V6.5C9 6.78 8.78 7 8.5 7H7.5"
+                  stroke="currentColor"
+                  strokeWidth="1.1"
+                  strokeLinecap="round"
+                />
+                <rect
+                  x="1"
+                  y="3"
+                  width="6"
+                  height="6"
+                  rx="0.7"
+                  stroke="currentColor"
+                  strokeWidth="1.1"
+                />
+              </svg>
+            ) : (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <rect
+                  x="1.2"
+                  y="1.2"
+                  width="7.6"
+                  height="7.6"
+                  rx="0.8"
+                  stroke="currentColor"
+                  strokeWidth="1.15"
+                />
+              </svg>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => window.api.system.windowClose()}
+            className="prism-win-btn prism-win-btn-close w-[46px] h-full flex items-center justify-center cursor-pointer transition-colors"
+            title="关闭"
+            aria-label="关闭"
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <path
+                d="M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5"
+                stroke="currentColor"
+                strokeWidth="1.15"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
   )

@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FolderDown } from 'lucide-react'
+import { FolderDown, Trash2 } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { TitleBar } from './components/TitleBar'
 import { LeftSidebar } from './components/LeftSidebar'
@@ -15,10 +15,11 @@ import { StructuredGroupNoticeDialog } from './components/StructuredGroupNoticeD
 import { GroupDragDropDialog } from './components/GroupDragDropDialog'
 import { ImportConflictDialog } from './components/ImportConflictDialog'
 import { ImageConvertModal } from './components/ImageConvertModal'
+import { ImageResizeModal } from './components/ImageResizeModal'
 import { UpdateModal, WhatsNewModal } from './components/UpdateModal'
 import { DuplicateFinderModal } from './components/DuplicateFinderModal'
 import { useLibraryStore } from './store/useLibraryStore'
-import { flattenGroupTree } from './utils/mediaUrl'
+import { flattenGroupTree, getCustomBgMediaUrl } from './utils/mediaUrl'
 import { formatFileSize } from '@shared/mediaTypes'
 import type { ClipboardInspectResult, ConflictResolution } from '@shared/types'
 
@@ -64,6 +65,8 @@ const MainWorkspaceApp: React.FC = () => {
     refreshAll,
     setScanProgress,
     setThumbProgress,
+    setTrashProgress,
+    trashProgress,
     setUpdateState,
     focusAssetById,
     patchThumbsReadyBatch,
@@ -75,6 +78,9 @@ const MainWorkspaceApp: React.FC = () => {
     settingsOpen,
     backdropStyle,
     backdropMotion,
+    customBgPath,
+    customBgOpacity,
+    customBgBlur,
     groupId,
     groups,
     syncStructuredGroupsToDisk,
@@ -86,6 +92,8 @@ const MainWorkspaceApp: React.FC = () => {
       refreshAll: s.refreshAll,
       setScanProgress: s.setScanProgress,
       setThumbProgress: s.setThumbProgress,
+      setTrashProgress: s.setTrashProgress,
+      trashProgress: s.trashProgress,
       setUpdateState: s.setUpdateState,
       focusAssetById: s.focusAssetById,
       patchThumbsReadyBatch: s.patchThumbsReadyBatch,
@@ -100,6 +108,9 @@ const MainWorkspaceApp: React.FC = () => {
       settingsOpen: s.settingsOpen,
       backdropStyle: s.settings.backdropStyle,
       backdropMotion: s.settings.backdropMotion,
+      customBgPath: s.settings.customBgPath,
+      customBgOpacity: s.settings.customBgOpacity,
+      customBgBlur: s.settings.customBgBlur,
       groupId: s.groupId,
       groups: s.groups,
       syncStructuredGroupsToDisk: s.settings.syncStructuredGroupsToDisk,
@@ -293,6 +304,15 @@ const MainWorkspaceApp: React.FC = () => {
       scheduleRefresh()
     })
 
+    const unsubWebClipper = window.api.events.onWebClipperImported((info) => {
+      showToast(`浏览器插件已采集：${info.label}`, 'success')
+      scheduleRefresh()
+    })
+
+    const unsubTrashProgress = window.api.events.onTrashProgress((progress) => {
+      setTrashProgress(progress)
+    })
+
     let notifiedVersion: string | null = null
     const unsubUpdate = window.api.events.onUpdateState((nextState) => {
       setUpdateState(nextState)
@@ -317,6 +337,8 @@ const MainWorkspaceApp: React.FC = () => {
       unsubFocusAsset()
       unsubDragOutEnded()
       unsubChanged()
+      unsubWebClipper()
+      unsubTrashProgress()
       unsubUpdate()
     }
   }, [])
@@ -336,6 +358,7 @@ const MainWorkspaceApp: React.FC = () => {
         state.groupDragDropDialog != null ||
         state.importConflictDialog != null ||
         state.convertAssetIds.length > 0 ||
+        state.resizeAssetIds.length > 0 ||
         state.updateModalOpen ||
         state.whatsNewOpen
       )
@@ -397,13 +420,13 @@ const MainWorkspaceApp: React.FC = () => {
         !e.ctrlKey &&
         !e.metaKey &&
         state.selectedIds.length >= 2 &&
-        state.selectedIds.length <= 4
+        state.selectedIds.length <= 16
       ) {
         const byId = new Map(state.assets.map((a) => [a.id, a]))
         const selected = state.selectedIds
           .map((id) => byId.get(id))
           .filter((a): a is NonNullable<typeof a> => Boolean(a))
-        if (selected.length >= 2 && selected.length <= 4) {
+        if (selected.length >= 2 && selected.length <= 16) {
           const allImages = selected.every((a) => a.mediaType === 'image')
           const allVideos = selected.every((a) => a.mediaType === 'video')
           if (allImages || allVideos) {
@@ -516,6 +539,10 @@ const MainWorkspaceApp: React.FC = () => {
   const isCanvasHidden = isPreviewing || isComparing
   const activeBackdrop = backdropStyle || 'aurora'
   const pauseAmbientMotion = !backdropMotion || isCanvasHidden
+  const customBgUrl = useMemo(() => getCustomBgMediaUrl(customBgPath), [customBgPath])
+  const safeBgOpacity = Math.max(0.05, Math.min(1, (customBgOpacity ?? 35) / 100))
+  const safeBgBlur = Math.max(0, Math.min(40, customBgBlur ?? 6))
+  const bgScale = safeBgBlur > 0 ? 1 + Math.min(0.14, safeBgBlur * 0.004) : 1
 
   return (
     <div
@@ -526,18 +553,32 @@ const MainWorkspaceApp: React.FC = () => {
       className={`h-screen w-screen flex flex-col overflow-hidden relative ${pauseAmbientMotion ? 'prism-motion-paused' : ''}`}
       style={{ backgroundColor: activeBackdrop === 'mica' ? 'transparent' : 'var(--bg-mica)' }}
     >
-      {/* Ambient Fluid Prism / Pastel Backdrop Layer (zero GPU cost when Mica/Solid/Paused) */}
-      {activeBackdrop === 'aurora' && (
+      {/* Ambient Fluid Prism / Pastel / Custom Image Backdrop Layer (strictly bottom z-0, pointer-events-none) */}
+      {(activeBackdrop === 'aurora' || activeBackdrop === 'pastel' || Boolean(customBgUrl)) && (
         <div className="prism-backdrop-layer" aria-hidden="true">
-          <div className="prism-aurora-orb prism-aurora-orb-1" />
-          <div className="prism-aurora-orb prism-aurora-orb-2" />
-          <div className="prism-aurora-orb prism-aurora-orb-3" />
-          <div className="prism-aurora-orb prism-aurora-orb-4" />
-        </div>
-      )}
-      {activeBackdrop === 'pastel' && (
-        <div className="prism-backdrop-layer" aria-hidden="true">
-          <div className="prism-pastel-mesh" />
+          {activeBackdrop === 'aurora' && (
+            <>
+              <div className="prism-aurora-orb prism-aurora-orb-1" />
+              <div className="prism-aurora-orb prism-aurora-orb-2" />
+              <div className="prism-aurora-orb prism-aurora-orb-3" />
+              <div className="prism-aurora-orb prism-aurora-orb-4" />
+            </>
+          )}
+          {activeBackdrop === 'pastel' && <div className="prism-pastel-mesh" />}
+          {customBgUrl && (
+            <img
+              src={customBgUrl}
+              alt=""
+              draggable={false}
+              className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none"
+              style={{
+                opacity: safeBgOpacity,
+                filter: safeBgBlur > 0 ? `blur(${safeBgBlur}px)` : undefined,
+                transform: bgScale > 1 ? `scale(${bgScale})` : undefined,
+                transformOrigin: 'center center'
+              }}
+            />
+          )}
         </div>
       )}
 
@@ -642,6 +683,58 @@ const MainWorkspaceApp: React.FC = () => {
       <GroupDragDropDialog />
       <ImportConflictDialog />
       <ImageConvertModal />
+      <ImageResizeModal />
+
+      {/* Floating Delete / Recycle Bin Progress Card */}
+      {trashProgress.running && trashProgress.total > 0 && (
+        <div
+          className="fixed bottom-5 right-5 z-[84] w-72 rounded-xl border p-3.5 shadow-2xl space-y-2 pointer-events-none"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-strong)'
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <div
+                className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                style={{ backgroundColor: 'rgba(239, 68, 68, 0.14)', color: 'var(--danger)' }}
+              >
+                <Trash2 className="w-3.5 h-3.5 animate-pulse" />
+              </div>
+              <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                {trashProgress.phase === 'cleaning' ? '正在清理索引与缩略图' : '正在删除文件'}
+              </span>
+            </div>
+            <span className="font-mono font-semibold tabular-nums shrink-0" style={{ color: 'var(--accent)' }}>
+              {trashProgress.processed} / {trashProgress.total}
+            </span>
+          </div>
+
+          <div
+            className="w-full h-2 rounded-full overflow-hidden"
+            style={{ backgroundColor: 'var(--bg-elevated)' }}
+          >
+            <div
+              className="h-full rounded-full transition-all duration-150"
+              style={{
+                width: `${Math.max(
+                  4,
+                  Math.min(100, Math.round((trashProgress.processed / Math.max(1, trashProgress.total)) * 100))
+                )}%`,
+                backgroundColor: 'var(--accent-solid)'
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            <span>正移入系统回收站（可还原）</span>
+            <span className="font-mono tabular-nums">
+              {Math.min(100, Math.round((trashProgress.processed / Math.max(1, trashProgress.total)) * 100))}%
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (

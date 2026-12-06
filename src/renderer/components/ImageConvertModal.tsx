@@ -252,7 +252,7 @@ export const ImageConvertModal: React.FC = () => {
           {/* Quality slider for lossy-capable formats */}
           {activeFormatInfo.hasQuality && (
             <div
-              className="rounded-lg border p-3 space-y-2"
+              className="rounded-lg border p-3 space-y-2.5"
               style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
             >
               <div className="flex items-center justify-between text-xs">
@@ -275,8 +275,34 @@ export const ImageConvertModal: React.FC = () => {
               />
               <div className="flex justify-between text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
                 <span>10%（体积最小）</span>
-                <span>90%（推荐平衡）</span>
+                <span>55%（中等画质）</span>
                 <span>100%（极高画质）</span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                {[
+                  { value: 60, label: '60% 轻量' },
+                  { value: 80, label: '80% 均衡' },
+                  { value: 90, label: '90% 推荐' },
+                  { value: 100, label: '100% 极高' }
+                ].map((preset) => {
+                  const active = quality === preset.value
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      disabled={converting}
+                      onClick={() => setQuality(preset.value)}
+                      className="h-6 px-2.5 rounded-md border text-[0.68rem] font-medium cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--bg-active)' : 'var(--bg-surface)',
+                        borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
+                        color: active ? 'var(--accent)' : 'var(--text-secondary)'
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  )
+                })}
               </div>
             </div>
           )}

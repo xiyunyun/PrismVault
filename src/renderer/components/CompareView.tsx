@@ -7,6 +7,7 @@ import {
   Columns2,
   GripVertical,
   Heart,
+  LayoutGrid,
   Link2,
   Link2Off,
   RotateCcw,
@@ -27,6 +28,16 @@ interface CellViewport {
 
 const DEFAULT_CELL_VIEW: CellViewport = { scale: 1, panX: 0, panY: 0 }
 
+type CompareLayoutMode = 'horizontal' | 'vertical' | 'grid'
+type GridColPreset = 'auto' | 2 | 3 | 4
+
+function resolveAutoGridCols(count: number): number {
+  if (count <= 2) return 2
+  if (count <= 4) return 2
+  if (count <= 9) return 3
+  return 4
+}
+
 export const CompareView: React.FC = () => {
   const { assets, compareAssetIds, reorderCompareAssets, closeCompare, toggleFavorite } = useLibraryStore(
     useShallow((s) => ({
@@ -44,7 +55,9 @@ export const CompareView: React.FC = () => {
   }, [assets, compareAssetIds])
 
   const [mode, setMode] = useState<'side-by-side' | 'curtain'>('side-by-side')
-  const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
+  const [layout, setLayout] = useState<CompareLayoutMode>(() => (items.length >= 4 ? 'grid' : 'horizontal'))
+  const [gridCols, setGridCols] = useState<GridColPreset>('auto')
+  const [curtainOrientation, setCurtainOrientation] = useState<'horizontal' | 'vertical'>('horizontal')
   const [syncView, setSyncView] = useState(true)
   const [scale, setScale] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
@@ -62,9 +75,10 @@ export const CompareView: React.FC = () => {
     origY: number
   } | null>(null)
   const draggingCurtainRef = useRef(false)
-  const orientationRef = useRef(orientation)
-  orientationRef.current = orientation
+  const curtainOrientationRef = useRef(curtainOrientation)
+  curtainOrientationRef.current = curtainOrientation
   const stageRootRef = useRef<HTMLDivElement>(null)
+  const gridContainerRef = useRef<HTMLDivElement>(null)
   const curtainStageRef = useRef<HTMLDivElement>(null)
 
   const syncModeActive = mode === 'curtain' || syncView
@@ -105,7 +119,7 @@ export const CompareView: React.FC = () => {
       if (draggingCurtainRef.current && curtainStageRef.current) {
         const rect = curtainStageRef.current.getBoundingClientRect()
         const pct =
-          orientationRef.current === 'vertical'
+          curtainOrientationRef.current === 'vertical'
             ? Math.max(2, Math.min(98, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100))
             : Math.max(2, Math.min(98, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100))
         setCurtainPct(pct)
@@ -143,6 +157,17 @@ export const CompareView: React.FC = () => {
     if (!rootEl) return
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY === 0) return
+      const gridEl = gridContainerRef.current
+      if (
+        mode === 'side-by-side' &&
+        gridEl &&
+        !e.ctrlKey &&
+        (gridEl.scrollHeight > gridEl.clientHeight + 2 || gridEl.scrollWidth > gridEl.clientWidth + 2) &&
+        scale <= 1.01
+      ) {
+        // Allow native scrolling when many items overflow the viewport; Ctrl+Wheel still zooms
+        return
+      }
       e.preventDefault()
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
       if (syncModeActive) {
@@ -161,7 +186,7 @@ export const CompareView: React.FC = () => {
     }
     rootEl.addEventListener('wheel', onWheel, { passive: false })
     return () => rootEl.removeEventListener('wheel', onWheel)
-  }, [syncModeActive, activeItemId, items])
+  }, [syncModeActive, activeItemId, items, mode, scale])
 
   if (items.length < 2) return null
 
@@ -239,18 +264,54 @@ export const CompareView: React.FC = () => {
     ? scale
     : (perItemView[activeItemId ?? items[0].id]?.scale ?? 1)
 
-  const gridLayoutClass =
-    orientation === 'vertical'
-      ? items.length === 2
-        ? 'grid-cols-1 grid-rows-2'
-        : items.length === 3
-          ? 'grid-cols-1 grid-rows-3'
-          : 'grid-cols-1 grid-rows-4'
-      : items.length === 2
-        ? 'grid-cols-2 grid-rows-1'
-        : items.length === 3
-          ? 'grid-cols-3 grid-rows-1'
-          : 'grid-cols-2 grid-rows-2'
+  const effectiveGridCols = gridCols === 'auto' ? resolveAutoGridCols(items.length) : Math.min(gridCols, items.length)
+  const effectiveGridRows = Math.max(1, Math.ceil(items.length / Math.max(1, effectiveGridCols)))
+
+  const stageGridStyle: React.CSSProperties =
+    layout === 'grid'
+      ? effectiveGridRows <= 4
+        ? {
+            gridTemplateColumns: `repeat(${effectiveGridCols}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${effectiveGridRows}, minmax(0, 1fr))`
+          }
+        : {
+            gridTemplateColumns: `repeat(${effectiveGridCols}, minmax(0, 1fr))`,
+            gridAutoRows: 'minmax(240px, 1fr)'
+          }
+      : layout === 'vertical'
+        ? items.length <= 3
+          ? {
+              gridTemplateColumns: 'minmax(0, 1fr)',
+              gridTemplateRows: `repeat(${items.length}, minmax(0, 1fr))`
+            }
+          : {
+              gridTemplateColumns: 'minmax(0, 1fr)',
+              gridAutoRows: 'minmax(260px, 1fr)'
+            }
+        : items.length <= 4
+          ? {
+              gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))`,
+              gridTemplateRows: 'minmax(0, 1fr)'
+            }
+          : {
+              gridTemplateColumns: `repeat(${items.length}, minmax(320px, 1fr))`,
+              gridTemplateRows: 'minmax(0, 1fr)'
+            }
+
+  const stageOverflowClass =
+    layout === 'grid'
+      ? effectiveGridRows <= 4
+        ? 'overflow-hidden'
+        : 'overflow-y-auto overflow-x-hidden'
+      : layout === 'vertical'
+        ? items.length <= 3
+          ? 'overflow-hidden'
+          : 'overflow-y-auto overflow-x-hidden'
+        : items.length <= 4
+          ? 'overflow-hidden'
+          : 'overflow-x-auto overflow-y-hidden'
+
+  const compactCellMeta = items.length >= 5
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden select-none">
@@ -307,38 +368,113 @@ export const CompareView: React.FC = () => {
             </div>
           )}
 
-          {/* Orientation Switcher: Horizontal vs Vertical */}
-          <div
-            className="flex items-center p-0.5 rounded-md border text-xs"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
-          >
-            <button
-              type="button"
-              onClick={() => setOrientation('horizontal')}
-              className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
-              style={{
-                backgroundColor: orientation === 'horizontal' ? 'var(--accent-solid)' : 'transparent',
-                color: orientation === 'horizontal' ? '#fff' : 'var(--text-secondary)'
-              }}
-              title={mode === 'curtain' ? '左右卷帘对比' : '横向并排对比（适合竖图）'}
+          {/* Layout Switcher: Curtain (H/V) OR Multi-View (Horizontal / Vertical / Grid) */}
+          {mode === 'curtain' && items.length === 2 ? (
+            <div
+              className="flex items-center p-0.5 rounded-md border text-xs"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
             >
-              <Columns2 className="w-3.5 h-3.5" />
-              <span>横向</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setOrientation('vertical')}
-              className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
-              style={{
-                backgroundColor: orientation === 'vertical' ? 'var(--accent-solid)' : 'transparent',
-                color: orientation === 'vertical' ? '#fff' : 'var(--text-secondary)'
-              }}
-              title={mode === 'curtain' ? '上下卷帘对比' : '竖向堆叠对比（适合横屏图）'}
-            >
-              <Rows2 className="w-3.5 h-3.5" />
-              <span>竖向</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setCurtainOrientation('horizontal')}
+                className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
+                style={{
+                  backgroundColor: curtainOrientation === 'horizontal' ? 'var(--accent-solid)' : 'transparent',
+                  color: curtainOrientation === 'horizontal' ? '#fff' : 'var(--text-secondary)'
+                }}
+                title="左右卷帘对比"
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                <span>左右</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurtainOrientation('vertical')}
+                className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
+                style={{
+                  backgroundColor: curtainOrientation === 'vertical' ? 'var(--accent-solid)' : 'transparent',
+                  color: curtainOrientation === 'vertical' ? '#fff' : 'var(--text-secondary)'
+                }}
+                title="上下卷帘对比"
+              >
+                <Rows2 className="w-3.5 h-3.5" />
+                <span>上下</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <div
+                className="flex items-center p-0.5 rounded-md border text-xs"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setLayout('horizontal')}
+                  className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
+                  style={{
+                    backgroundColor: layout === 'horizontal' ? 'var(--accent-solid)' : 'transparent',
+                    color: layout === 'horizontal' ? '#fff' : 'var(--text-secondary)'
+                  }}
+                  title="横向并排对比（适合竖图）"
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                  <span>横向</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayout('vertical')}
+                  className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
+                  style={{
+                    backgroundColor: layout === 'vertical' ? 'var(--accent-solid)' : 'transparent',
+                    color: layout === 'vertical' ? '#fff' : 'var(--text-secondary)'
+                  }}
+                  title="竖向堆叠对比（适合横屏图）"
+                >
+                  <Rows2 className="w-3.5 h-3.5" />
+                  <span>竖向</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayout('grid')}
+                  className="px-2 h-7 rounded flex items-center gap-1 cursor-pointer"
+                  style={{
+                    backgroundColor: layout === 'grid' ? 'var(--accent-solid)' : 'transparent',
+                    color: layout === 'grid' ? '#fff' : 'var(--text-secondary)'
+                  }}
+                  title="多图宫格排列（支持 2×2、3×2、3×3、4×3 等，适合 4–16 张同时对比）"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>宫格</span>
+                </button>
+              </div>
+
+              {layout === 'grid' && (
+                <div
+                  className="flex items-center p-0.5 rounded-md border text-xs"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+                  title="设置宫格每行列数"
+                >
+                  {(['auto', 2, 3, 4] as const).map((colOpt) => {
+                    const active = gridCols === colOpt
+                    return (
+                      <button
+                        key={String(colOpt)}
+                        type="button"
+                        onClick={() => setGridCols(colOpt)}
+                        className="px-2 h-7 rounded cursor-pointer font-medium"
+                        style={{
+                          backgroundColor: active ? 'var(--bg-active)' : 'transparent',
+                          color: active ? 'var(--accent)' : 'var(--text-muted)'
+                        }}
+                      >
+                        {colOpt === 'auto' ? `自动(${effectiveGridCols}×${effectiveGridRows})` : `${colOpt}列`}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {mode === 'curtain' && items.length === 2 && (
             <button
@@ -352,7 +488,7 @@ export const CompareView: React.FC = () => {
               }}
               title="互换 A / B 顺序"
             >
-              {orientation === 'vertical' ? (
+              {curtainOrientation === 'vertical' ? (
                 <ArrowUpDown className="w-3.5 h-3.5" />
               ) : (
                 <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -436,7 +572,7 @@ export const CompareView: React.FC = () => {
               className="absolute inset-0 flex items-center justify-center pointer-events-none"
               style={{
                 clipPath:
-                  orientation === 'vertical'
+                  curtainOrientation === 'vertical'
                     ? `inset(0 0 ${100 - curtainPct}% 0)`
                     : `inset(0 ${100 - curtainPct}% 0 0)`
               }}
@@ -453,7 +589,7 @@ export const CompareView: React.FC = () => {
             </div>
 
             {/* Draggable Curtain Handle */}
-            {orientation === 'vertical' ? (
+            {curtainOrientation === 'vertical' ? (
               <div
                 onMouseDown={(e) => {
                   e.stopPropagation()
@@ -485,20 +621,24 @@ export const CompareView: React.FC = () => {
 
             {/* Floating Labels */}
             <div
-              className={`absolute ${orientation === 'vertical' ? 'top-4 left-4' : 'bottom-4 left-4'} px-3 py-1.5 rounded-lg bg-black/70 text-white text-xs backdrop-blur-sm max-w-[40%] truncate`}
+              className={`absolute ${curtainOrientation === 'vertical' ? 'top-4 left-4' : 'bottom-4 left-4'} px-3 py-1.5 rounded-lg bg-black/70 text-white text-xs backdrop-blur-sm max-w-[40%] truncate`}
             >
               A · {items[0].fileName}
               {items[0].width && items[0].height ? ` (${items[0].width}×${items[0].height})` : ''}
             </div>
             <div
-              className={`absolute ${orientation === 'vertical' ? 'bottom-4 left-4' : 'bottom-4 right-4'} px-3 py-1.5 rounded-lg bg-black/70 text-white text-xs backdrop-blur-sm max-w-[40%] truncate`}
+              className={`absolute ${curtainOrientation === 'vertical' ? 'bottom-4 left-4' : 'bottom-4 right-4'} px-3 py-1.5 rounded-lg bg-black/70 text-white text-xs backdrop-blur-sm max-w-[40%] truncate`}
             >
               B · {items[1].fileName}
               {items[1].width && items[1].height ? ` (${items[1].width}×${items[1].height})` : ''}
             </div>
           </div>
         ) : (
-          <div className={`flex-1 min-h-0 grid ${gridLayoutClass} gap-2 p-2.5 overflow-hidden`}>
+          <div
+            ref={gridContainerRef}
+            className={`flex-1 min-h-0 grid gap-2 p-2.5 ${stageOverflowClass}`}
+            style={stageGridStyle}
+          >
             {items.map((item, idx) => {
               const cellView = getCellView(item.id)
               const isFocusedCell = !syncView && activeItemId === item.id
@@ -583,16 +723,23 @@ export const CompareView: React.FC = () => {
                         {item.fileName}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {!syncView && Math.abs(cellView.scale - 1) > 0.01 && (
                         <span className="font-mono tabular-nums" style={{ color: 'var(--accent)' }}>
                           {Math.round(cellView.scale * 100)}%
                         </span>
                       )}
-                      <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                        {item.width && item.height ? `${item.width}×${item.height} · ` : ''}
-                        {formatFileSize(item.fileSize)}
-                      </span>
+                      {!compactCellMeta && (
+                        <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          {item.width && item.height ? `${item.width}×${item.height} · ` : ''}
+                          {formatFileSize(item.fileSize)}
+                        </span>
+                      )}
+                      {compactCellMeta && item.width && item.height && (
+                        <span className="font-mono tabular-nums text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
+                          {item.width}×{item.height}
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {

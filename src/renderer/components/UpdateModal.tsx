@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FolderOpen,
   PackageCheck,
+  Puzzle,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -445,10 +446,12 @@ export const UpdateModal: React.FC = () => {
 }
 
 export const WhatsNewModal: React.FC = () => {
-  const { whatsNewOpen, dismissWhatsNew, appInfo } = useLibraryStore(
+  const { whatsNewOpen, dismissWhatsNew, openSettings, showToast, appInfo } = useLibraryStore(
     useShallow((s) => ({
       whatsNewOpen: s.whatsNewOpen,
       dismissWhatsNew: s.dismissWhatsNew,
+      openSettings: s.openSettings,
+      showToast: s.showToast,
       appInfo: s.appInfo
     }))
   )
@@ -524,7 +527,75 @@ export const WhatsNewModal: React.FC = () => {
         </div>
 
         {/* Changelog Content */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
+          {entry.highlightExtensionBanner && (
+            <div
+              className="rounded-xl border p-4 space-y-2.5"
+              style={{
+                background:
+                  'linear-gradient(135deg, rgba(0, 120, 212, 0.14) 0%, rgba(99, 102, 241, 0.10) 55%, rgba(236, 72, 153, 0.08) 100%)',
+                borderColor: 'var(--accent)'
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <div
+                    className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: 'var(--accent-solid)', color: '#ffffff' }}
+                  >
+                    <Puzzle className="w-4 h-4" />
+                  </div>
+                  <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    全新上线：Edge / Chrome 浏览器素材采集扩展！
+                  </div>
+                </div>
+                <span
+                  className="text-[11px] px-2 py-0.5 rounded-full font-medium"
+                  style={{ backgroundColor: 'var(--bg-active)', color: 'var(--accent)' }}
+                >
+                  v1.0 重磅联动
+                </span>
+              </div>
+
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                现在可以在 Edge 或 Chrome 浏览网页时，直接抓取图片、GIF、视频（支持 B站 DASH 音画无损合并与 X / Pixiv / 花瓣 / Pinterest / 小红书 / 微博 / ArtStation 高清原图）以及可见区/框选区域高清截图，通过<strong>右键菜单、拖拽悬浮多级归组条或批量嗅探面板</strong>一键同步到棱镜匣，并自动保留原网页出处！
+              </p>
+
+              <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await dismissWhatsNew()
+                    openSettings('webclipper')
+                  }}
+                  className="h-8 px-3.5 rounded-md text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer hover:opacity-95"
+                  style={{ backgroundColor: 'var(--accent-solid)' }}
+                >
+                  <Puzzle className="w-3.5 h-3.5" />
+                  <span>前往查看 3 步安装指南</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await window.api.webClipper.openExtensionFolder()
+                    if (!res.ok) {
+                      showToast(`未找到插件文件夹：${res.path}`, 'error')
+                    }
+                  }}
+                  className="h-8 px-3 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)'
+                  }}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>直接打开插件文件夹</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div
             className="rounded-xl border p-4 markdown-body text-xs leading-relaxed"
             style={{

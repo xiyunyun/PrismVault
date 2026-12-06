@@ -524,7 +524,7 @@ class IndexScanner {
   /**
    * Single-file upsert triggered by real-time file watcher.
    */
-  async indexSingleFile(rootId: number, filePath: string): Promise<void> {
+  async indexSingleFile(rootId: number, filePath: string, precomputedFingerprint?: string | null): Promise<void> {
     const root = getSourceRootById(rootId)
     if (!root) return
     const fileName = path.basename(filePath)
@@ -557,7 +557,7 @@ class IndexScanner {
     const size = stat.size
     const mtimeMs = Math.floor(stat.mtimeMs)
     const ctimeMs = Math.floor(stat.birthtimeMs || stat.ctimeMs)
-    const fp = await computeFingerprint(filePath, size)
+    const fp = precomputedFingerprint !== undefined ? precomputedFingerprint : await computeFingerprint(filePath, size)
     const meta = await extractAssetMetadata(filePath, ext, mediaType)
     const mimeType = getMimeType(ext)
     const now = Date.now()

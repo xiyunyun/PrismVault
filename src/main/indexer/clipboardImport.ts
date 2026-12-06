@@ -365,7 +365,7 @@ function ensureClipboardSourceRoot(): number {
   return root.id
 }
 
-function resolveImportDestination(targetGroupId?: number | null): {
+export function resolveImportDestination(targetGroupId?: number | null): {
   destDir: string
   rootId: number
   isCustomGroupDir: boolean

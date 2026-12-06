@@ -33,6 +33,7 @@ const api: XiyunApi = {
       ipcRenderer.invoke('assets:saveRenderedThumb', id, pngDataUrl, extraMetaPatch),
     getMissingModelThumbs: () => ipcRenderer.invoke('assets:getMissingModelThumbs'),
     convertImages: (opts) => ipcRenderer.invoke('assets:convertImages', opts),
+    resizeImages: (opts) => ipcRenderer.invoke('assets:resizeImages', opts),
     pickConvertOutputDir: () => ipcRenderer.invoke('assets:pickConvertOutputDir')
   },
   groups: {
@@ -58,7 +59,8 @@ const api: XiyunApi = {
     pickAndMoveThumbCacheDir: () => ipcRenderer.invoke('settings:pickAndMoveThumbCacheDir'),
     resetThumbCacheDir: () => ipcRenderer.invoke('settings:resetThumbCacheDir'),
     exportDbBackup: () => ipcRenderer.invoke('settings:exportDbBackup'),
-    pickFfmpegPath: () => ipcRenderer.invoke('settings:pickFfmpegPath')
+    pickFfmpegPath: () => ipcRenderer.invoke('settings:pickFfmpegPath'),
+    pickCustomBgImage: () => ipcRenderer.invoke('settings:pickCustomBgImage')
   },
   system: {
     revealInExplorer: (filePath) => ipcRenderer.invoke('system:revealInExplorer', filePath),
@@ -70,7 +72,11 @@ const api: XiyunApi = {
     startDragOut: (filePaths, thumbPath) => ipcRenderer.send('system:startDragOut', filePaths, thumbPath),
     checkFfmpeg: () => ipcRenderer.invoke('system:checkFfmpeg'),
     getPathForFile: (file) => webUtils.getPathForFile(file),
-    getAppInfo: () => ipcRenderer.invoke('system:getAppInfo')
+    getAppInfo: () => ipcRenderer.invoke('system:getAppInfo'),
+    windowMinimize: () => ipcRenderer.invoke('system:windowMinimize'),
+    windowToggleMaximize: () => ipcRenderer.invoke('system:windowToggleMaximize'),
+    windowClose: () => ipcRenderer.invoke('system:windowClose'),
+    windowIsMaximized: () => ipcRenderer.invoke('system:windowIsMaximized')
   },
   quickSearch: {
     hide: () => ipcRenderer.invoke('quickSearch:hide'),
@@ -97,6 +103,11 @@ const api: XiyunApi = {
     pickLibrary: () => ipcRenderer.invoke('eagle:pickLibrary'),
     pickTargetDir: () => ipcRenderer.invoke('eagle:pickTargetDir'),
     migrate: (opts) => ipcRenderer.invoke('eagle:migrate', opts)
+  },
+  webClipper: {
+    getStatus: () => ipcRenderer.invoke('webClipper:getStatus'),
+    restart: () => ipcRenderer.invoke('webClipper:restart'),
+    openExtensionFolder: () => ipcRenderer.invoke('webClipper:openExtensionFolder')
   },
   events: {
     onScanProgress: (cb) => {
@@ -143,6 +154,21 @@ const api: XiyunApi = {
       const listener = () => cb()
       ipcRenderer.on('event:quicksearch-opened', listener)
       return () => ipcRenderer.removeListener('event:quicksearch-opened', listener)
+    },
+    onWindowMaximized: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, maximized: boolean) => cb(Boolean(maximized))
+      ipcRenderer.on('event:window-maximized', listener)
+      return () => ipcRenderer.removeListener('event:window-maximized', listener)
+    },
+    onWebClipperImported: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, info: { count: number; label: string }) => cb(info)
+      ipcRenderer.on('event:webclipper-imported', listener)
+      return () => ipcRenderer.removeListener('event:webclipper-imported', listener)
+    },
+    onTrashProgress: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, progress: Parameters<typeof cb>[0]) => cb(progress)
+      ipcRenderer.on('event:trash-progress', listener)
+      return () => ipcRenderer.removeListener('event:trash-progress', listener)
     }
   }
 }

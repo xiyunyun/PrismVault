@@ -27,6 +27,7 @@ import {
   findOverlappingSourceRoot,
   getAllSettings,
   getAssetById,
+  getAssetsBriefByIds,
   getAssetFilePathsByRootId,
   getAssetsMissingThumbs,
   getAssetThumbRefsByRootId,
@@ -68,7 +69,7 @@ import {
   migrateClipboardDir
 } from '../indexer/clipboardImport'
 import { inspectEagleLibrary, migrateFromEagle } from '../indexer/eagleMigrator'
-import { convertImageAssets } from '../indexer/imageConverter'
+import { convertImageAssets, resizeImageAssets } from '../indexer/imageConverter'
 import {
   assignAssetsToGroupsWithDiskSync,
   convertVirtualGroupToPhysical,
@@ -83,6 +84,7 @@ import {
   hideQuickSearchWindow,
   openAssetInMainWindow,
   resolveEffectiveBackdropStyle,
+  showAndFocusMainWindow,
   syncAutoLaunch,
   syncQuickSearchShortcut,
   syncTrayPresence,
@@ -90,6 +92,8 @@ import {
 } from '../index'
 import { invalidateMediaProtocolCache } from '../protocol'
 import { cloudUpdater, getAppInfo } from '../updater'
+import { getBrowserExtensionDir, webClipperBridge } from '../bridge/webClipperServer'
+import { trashItemsBatch } from '../utils/batchTrash'
 import type {
   AppSettings,
   AssetExtraMeta,
@@ -97,6 +101,7 @@ import type {
   AssetStatus,
   CacheStats,
   ImageConvertOptions,
+  ImageResizeOptions,
   MoveThumbCacheResult,
   TextContentResult
 } from '@shared/types'
@@ -167,7 +172,7 @@ function assertNonOverlappingUserRoot(dirPath: string): void {
   const overlap = findOverlappingSourceRoot(dirPath, getClipboardDir())
   if (!overlap || overlap.kind === 'exact') return
   if (overlap.kind === 'inside_existing') {
-    throw new Error(`该文件夹已包含在现有素材文件夹「${overlap.existing.alias}」内，无需重复添加`)
+    throw new Error(`该文件夹已包含在现有索引文件夹「${overlap.existing.alias}」内，无需重复添加`)
   }
   throw new Error(
     `该文件夹包含已添加的子文件夹「${overlap.existing.alias}」，请先移除该子文件夹再添加上级文件夹`
@@ -192,31 +197,57 @@ async function cleanupThumbsForRefs(refs: Array<{ id: number; thumbPath: string 
     candidateRelPaths.add(`cad/${ref.id}.webp`)
   }
 
-  let removedCount = 0
+  const unlinkTargets: string[] = []
   for (const rel of candidateRelPaths) {
     const candidate = path.resolve(cacheRoot, rel)
     if (!candidate.toLowerCase().startsWith(cacheRootLowerPrefix)) continue
-    try {
-      await fsp.unlink(candidate)
-      removedCount++
-    } catch {
-      // ignore missing
+    unlinkTargets.push(candidate)
+  }
+
+  let removedCount = 0
+  let cursor = 0
+  const UNLINK_CONCURRENCY = 32
+  const unlinkWorker = async () => {
+    while (cursor < unlinkTargets.length) {
+      const idx = cursor++
+      try {
+        await fsp.unlink(unlinkTargets[idx])
+        removedCount++
+      } catch {
+        // ignore missing
+      }
     }
   }
+  await Promise.all(
+    Array.from({ length: Math.min(UNLINK_CONCURRENCY, Math.max(1, unlinkTargets.length)) }, () => unlinkWorker())
+  )
 
   // Remove any high-res transcoded PSD/TIFF preview caches (preview_<assetId>_<mtime>.webp)
   try {
     const rootFiles = await fsp.readdir(cacheRoot)
+    const previewTargets: string[] = []
     for (const f of rootFiles) {
       const m = /^preview_(\d+)_\d+\.webp$/i.exec(f)
       if (m && idSet.has(Number(m[1]))) {
-        try {
-          await fsp.unlink(path.join(cacheRoot, f))
-          removedCount++
-        } catch {
-          // ignore
+        previewTargets.push(path.join(cacheRoot, f))
+      }
+    }
+    if (previewTargets.length > 0) {
+      let pCursor = 0
+      const pWorker = async () => {
+        while (pCursor < previewTargets.length) {
+          const idx = pCursor++
+          try {
+            await fsp.unlink(previewTargets[idx])
+            removedCount++
+          } catch {
+            // ignore
+          }
         }
       }
+      await Promise.all(
+        Array.from({ length: Math.min(UNLINK_CONCURRENCY, previewTargets.length) }, () => pWorker())
+      )
     }
   } catch {
     // ignore
@@ -294,15 +325,28 @@ export function registerIpcHandlers(): void {
     let trashedFiles = 0
     if (shouldTrashClipboardFiles && candidateFiles.length > 0) {
       const clipPrefix = clipDir.toLowerCase().endsWith(path.sep) ? clipDir.toLowerCase() : clipDir.toLowerCase() + path.sep
-      for (const fp of candidateFiles) {
+      const validPaths = candidateFiles
+        .map((fp) => path.resolve(fp))
+        .filter((resolved) => resolved.toLowerCase().startsWith(clipPrefix) && fs.existsSync(resolved))
+      if (validPaths.length > 0) {
+        let lastEmit = 0
+        broadcast('event:trash-progress', {
+          running: true,
+          processed: 0,
+          total: validPaths.length,
+          phase: 'trashing'
+        })
         try {
-          const resolved = path.resolve(fp)
-          if (resolved.toLowerCase().startsWith(clipPrefix) && fs.existsSync(resolved)) {
-            await shell.trashItem(resolved)
-            trashedFiles++
-          }
-        } catch {
-          // continue trashing remaining managed files
+          const res = await trashItemsBatch(validPaths, (processed, total) => {
+            const now = Date.now()
+            if (now - lastEmit >= 70 || processed >= total) {
+              lastEmit = now
+              broadcast('event:trash-progress', { running: true, processed, total, phase: 'trashing' })
+            }
+          })
+          trashedFiles = res.succeeded.size
+        } finally {
+          broadcast('event:trash-progress', { running: false, processed: 0, total: 0, phase: 'trashing' })
         }
       }
     }
@@ -380,26 +424,70 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle('assets:moveToTrash', async (_e, ids: number[]) => {
-    const trashedIds: number[] = []
-    const failed: string[] = []
-    for (const id of ids) {
-      const asset = getAssetById(id)
-      if (!asset) continue
-      try {
-        if (fs.existsSync(asset.filePath)) {
-          await shell.trashItem(asset.filePath)
+    const items = getAssetsBriefByIds(ids)
+    if (items.length === 0) return { trashed: 0, failed: [] }
+
+    // Suppress chokidar watcher storms on affected roots during bulk Recycle Bin moves
+    const touchedRootIds = new Set(items.map((a) => a.rootId))
+    for (const rid of touchedRootIds) {
+      watcherManager.suppressRoot(rid)
+    }
+
+    const total = items.length
+    let lastEmit = 0
+    broadcast('event:trash-progress', { running: true, processed: 0, total, phase: 'trashing' })
+
+    try {
+      const batchRes = await trashItemsBatch(
+        items.map((a) => a.filePath),
+        (processed, batchTotal) => {
+          const now = Date.now()
+          if (now - lastEmit >= 70 || processed >= batchTotal) {
+            lastEmit = now
+            broadcast('event:trash-progress', {
+              running: true,
+              processed: Math.min(total, processed),
+              total,
+              phase: 'trashing'
+            })
+          }
         }
-        trashedIds.push(id)
-      } catch {
-        failed.push(asset.fileName)
+      )
+
+      const norm = (p: string) => {
+        const r = path.resolve(p)
+        return process.platform === 'win32' ? r.toLowerCase() : r
       }
+
+      const trashedIds: number[] = []
+      const trashedThumbRefs: Array<{ id: number; thumbPath: string | null }> = []
+      const failed: string[] = []
+
+      for (const asset of items) {
+        const key = norm(asset.filePath)
+        if (batchRes.failed.has(key)) {
+          failed.push(asset.fileName)
+        } else {
+          trashedIds.push(asset.id)
+          trashedThumbRefs.push({ id: asset.id, thumbPath: asset.thumbPath })
+        }
+      }
+
+      if (trashedIds.length > 0) {
+        broadcast('event:trash-progress', {
+          running: true,
+          processed: total,
+          total,
+          phase: 'cleaning'
+        })
+        await cleanupThumbsForRefs(trashedThumbRefs)
+        deleteAssetsByIds(trashedIds)
+        broadcast('event:assets-changed')
+      }
+      return { trashed: trashedIds.length, failed }
+    } finally {
+      broadcast('event:trash-progress', { running: false, processed: 0, total: 0, phase: 'trashing' })
     }
-    if (trashedIds.length > 0) {
-      await cleanupThumbsForAssetIds(trashedIds)
-      deleteAssetsByIds(trashedIds)
-      broadcast('event:assets-changed')
-    }
-    return { trashed: trashedIds.length, failed }
   })
 
   ipcMain.handle('assets:readTextContent', async (_e, id: number): Promise<TextContentResult> => {
@@ -518,6 +606,18 @@ export function registerIpcHandlers(): void {
       deleteAssetsByIds(trashedAssetIds)
     }
     if (publicResult.converted > 0 || trashedAssetIds.length > 0) {
+      broadcast('event:assets-changed')
+    }
+    return publicResult
+  })
+
+  ipcMain.handle('assets:resizeImages', async (_e, opts: ImageResizeOptions) => {
+    const { trashedAssetIds, ...publicResult } = await resizeImageAssets(opts)
+    if (trashedAssetIds.length > 0) {
+      await cleanupThumbsForAssetIds(trashedAssetIds)
+      deleteAssetsByIds(trashedAssetIds)
+    }
+    if (publicResult.resized > 0 || trashedAssetIds.length > 0) {
       broadcast('event:assets-changed')
     }
     return publicResult
@@ -678,30 +778,71 @@ export function registerIpcHandlers(): void {
 
       mergeDuplicateMetadata(keepId, validRemove)
 
+      const removeAssets = getAssetsBriefByIds(validRemove)
       const failed: string[] = []
       const removedIds: number[] = []
-      for (const rid of validRemove) {
-        const asset = getAssetById(rid)
-        if (!asset) continue
+      const removedThumbRefs: Array<{ id: number; thumbPath: string | null }> = []
+      const toTrash: typeof removeAssets = []
+
+      for (const asset of removeAssets) {
         if (moveToTrash && fs.existsSync(asset.filePath)) {
           // If this duplicate DB row points to the exact same physical file as keepAsset,
           // only remove the redundant DB record without trashing the physical file!
           if (isSamePhysicalFile(asset.filePath)) {
-            removedIds.push(rid)
+            removedIds.push(asset.id)
+            removedThumbRefs.push({ id: asset.id, thumbPath: asset.thumbPath })
             continue
           }
-          try {
-            await shell.trashItem(asset.filePath)
-            removedIds.push(rid)
-          } catch {
-            failed.push(asset.fileName)
-          }
+          toTrash.push(asset)
         } else {
-          removedIds.push(rid)
+          removedIds.push(asset.id)
+          removedThumbRefs.push({ id: asset.id, thumbPath: asset.thumbPath })
         }
       }
+
+      if (toTrash.length > 0) {
+        const touchedRootIds = new Set(toTrash.map((a) => a.rootId))
+        for (const rid of touchedRootIds) {
+          watcherManager.suppressRoot(rid)
+        }
+        const total = toTrash.length
+        let lastEmit = 0
+        broadcast('event:trash-progress', { running: true, processed: 0, total, phase: 'trashing' })
+        try {
+          const batchRes = await trashItemsBatch(
+            toTrash.map((a) => a.filePath),
+            (processed, batchTotal) => {
+              const now = Date.now()
+              if (now - lastEmit >= 70 || processed >= batchTotal) {
+                lastEmit = now
+                broadcast('event:trash-progress', {
+                  running: true,
+                  processed: Math.min(total, processed),
+                  total,
+                  phase: 'trashing'
+                })
+              }
+            }
+          )
+          const norm = (p: string) => {
+            const r = path.resolve(p)
+            return process.platform === 'win32' ? r.toLowerCase() : r
+          }
+          for (const asset of toTrash) {
+            if (batchRes.failed.has(norm(asset.filePath))) {
+              failed.push(asset.fileName)
+            } else {
+              removedIds.push(asset.id)
+              removedThumbRefs.push({ id: asset.id, thumbPath: asset.thumbPath })
+            }
+          }
+        } finally {
+          broadcast('event:trash-progress', { running: false, processed: 0, total: 0, phase: 'trashing' })
+        }
+      }
+
       if (removedIds.length > 0) {
-        await cleanupThumbsForAssetIds(removedIds)
+        await cleanupThumbsForRefs(removedThumbRefs)
         deleteAssetsByIds(removedIds)
       }
       broadcast('event:assets-changed')
@@ -841,6 +982,9 @@ export function registerIpcHandlers(): void {
     if (safePatch.includeOtherFiles !== undefined) {
       broadcast('event:assets-changed')
     }
+    if (safePatch.webClipperEnabled !== undefined || safePatch.webClipperPort !== undefined) {
+      await webClipperBridge.syncWithSettings()
+    }
     return normalized
   })
 
@@ -974,6 +1118,24 @@ export function registerIpcHandlers(): void {
     })
     if (res.canceled || res.filePaths.length === 0) return null
     return res.filePaths[0]
+  })
+
+  ipcMain.handle('settings:pickCustomBgImage', async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const currentBg = getAllSettings().customBgPath
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择自定义全局画布背景图片',
+      defaultPath: currentBg && fs.existsSync(currentBg) ? path.dirname(currentBg) : undefined,
+      properties: ['openFile'],
+      filters: [
+        {
+          name: '图片文件',
+          extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'bmp', 'gif', 'svg']
+        }
+      ]
+    })
+    if (res.canceled || res.filePaths.length === 0) return null
+    return path.resolve(res.filePaths[0])
   })
 
   // ===================== System =====================
@@ -1190,6 +1352,32 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('system:checkFfmpeg', () => resolveFfmpeg(true))
   ipcMain.handle('system:getAppInfo', () => getAppInfo())
 
+  ipcMain.handle('system:windowMinimize', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (win && !win.isDestroyed()) win.minimize()
+  })
+
+  ipcMain.handle('system:windowToggleMaximize', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win || win.isDestroyed()) return false
+    if (win.isMaximized()) {
+      win.unmaximize()
+      return false
+    }
+    win.maximize()
+    return true
+  })
+
+  ipcMain.handle('system:windowClose', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (win && !win.isDestroyed()) win.close()
+  })
+
+  ipcMain.handle('system:windowIsMaximized', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    return Boolean(win && !win.isDestroyed() && win.isMaximized())
+  })
+
   // ===================== Cloud Updater (GitHub Releases) =====================
   ipcMain.handle('updater:getState', () => cloudUpdater.getState())
   ipcMain.handle('updater:check', (_e, opts?: { silent?: boolean }) => cloudUpdater.checkForUpdates(opts))
@@ -1281,4 +1469,28 @@ export function registerIpcHandlers(): void {
       return result
     }
   )
+
+  // ===================== Web Clipper Browser Extension Bridge =====================
+  webClipperBridge.setCallbacks({
+    onAssetsImported: (info) => {
+      broadcast('event:assets-changed')
+      broadcast('event:webclipper-imported', info)
+    },
+    onFocusRequested: () => {
+      showAndFocusMainWindow()
+    }
+  })
+
+  ipcMain.handle('webClipper:getStatus', () => webClipperBridge.getStatus())
+
+  ipcMain.handle('webClipper:restart', () => webClipperBridge.syncWithSettings())
+
+  ipcMain.handle('webClipper:openExtensionFolder', async () => {
+    const extDir = getBrowserExtensionDir()
+    if (fs.existsSync(extDir)) {
+      await shell.openPath(extDir)
+      return { ok: true, path: extDir }
+    }
+    return { ok: false, path: extDir }
+  })
 }

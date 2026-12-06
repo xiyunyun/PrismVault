@@ -33,6 +33,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   backdropStyle: 'aurora',
   backdropMotion: true,
+  customBgPath: '',
+  customBgOpacity: 35,
+  customBgBlur: 6,
   fontFamily: 'system',
   fontSize: 15,
   viewMode: 'waterfall',
@@ -61,6 +64,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   groupDragDropPolicy: 'ask',
   customGroupCreationMode: 'ask',
   customPhysicalGroupBaseDir: '',
+  webClipperEnabled: true,
+  webClipperPort: 39876,
+  webClipperAutoNote: true,
+  webClipperDefaultGroupId: null,
   lastSeenVersion: ''
 }
 
@@ -297,7 +304,7 @@ export function convertSourceRootToGroups(rootId: number): ConvertSourceToGroups
       createdGroups: 0,
       reusedGroups: 0,
       assignedAssets: 0,
-      error: '未找到对应的素材文件夹。'
+      error: '未找到对应的索引文件夹。'
     }
   }
 
@@ -1635,6 +1642,48 @@ export function mergeDuplicateMetadata(keepId: number, removeIds: number[]): voi
     db.exec('ROLLBACK')
     throw err
   }
+}
+
+export interface AssetBrief {
+  id: number
+  rootId: number
+  filePath: string
+  fileName: string
+  thumbPath: string | null
+}
+
+export function getAssetsBriefByIds(ids: number[]): AssetBrief[] {
+  if (ids.length === 0) return []
+  const db = getDb()
+  const uniqueIds = Array.from(new Set(ids))
+  const byId = new Map<number, AssetBrief>()
+  for (const idChunk of chunkArray(uniqueIds, 900)) {
+    const placeholders = idChunk.map(() => '?').join(',')
+    const rows = db
+      .prepare(`SELECT id, root_id, file_path, file_name, thumb_path FROM assets WHERE id IN (${placeholders})`)
+      .all(...idChunk) as Array<{
+      id: number
+      root_id: number
+      file_path: string
+      file_name: string
+      thumb_path: string | null
+    }>
+    for (const r of rows) {
+      byId.set(Number(r.id), {
+        id: Number(r.id),
+        rootId: Number(r.root_id),
+        filePath: r.file_path,
+        fileName: r.file_name,
+        thumbPath: r.thumb_path
+      })
+    }
+  }
+  const ordered: AssetBrief[] = []
+  for (const id of uniqueIds) {
+    const item = byId.get(id)
+    if (item) ordered.push(item)
+  }
+  return ordered
 }
 
 export function deleteAssetsByIds(ids: number[]): void {

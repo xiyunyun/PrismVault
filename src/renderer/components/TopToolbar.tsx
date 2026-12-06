@@ -161,7 +161,7 @@ export const TopToolbar: React.FC = () => {
       if (names.length === 1) return names[0].alias
       if (names.length === 2) return `${names[0].alias} + ${names[1].alias}`
       if (names.length > 2) return `${names[0].alias} 等 ${names.length} 个文件夹`
-      return '素材文件夹'
+      return '索引文件夹'
     }
     return SMART_VIEW_TITLES[smartView]
   }, [groupIds, rootIds, smartView, flatGroups, sources])
@@ -174,10 +174,10 @@ export const TopToolbar: React.FC = () => {
     (colorHex ? 1 : 0)
 
   const comparableTarget = useMemo<{ ids: number[]; type: 'image' | 'video' } | null>(() => {
-    if (selectedIds.length < 2 || selectedIds.length > 4) return null
+    if (selectedIds.length < 2 || selectedIds.length > 16) return null
     const byId = new Map(assets.map((a) => [a.id, a]))
     const selected = selectedIds.map((id) => byId.get(id)).filter((a): a is NonNullable<typeof a> => Boolean(a))
-    if (selected.length < 2 || selected.length > 4) return null
+    if (selected.length < 2 || selected.length > 16) return null
     if (selected.every((a) => a.mediaType === 'image')) {
       return { ids: selected.map((a) => a.id), type: 'image' }
     }
@@ -306,7 +306,7 @@ export const TopToolbar: React.FC = () => {
 
         {/* Right: Compare, Filter Toggle, View Mode, Grid Ratio, Zoom Slider, Sort */}
         <div className="flex items-center flex-wrap gap-2">
-          {/* Multi-Image / Multi-Video Compare Button (visible when 2~4 images or 2~4 videos selected) */}
+          {/* Multi-Image / Multi-Video Compare Button (visible when 2–16 images or 2–16 videos selected) */}
           {comparableTarget && (
             <button
               type="button"
@@ -315,8 +315,8 @@ export const TopToolbar: React.FC = () => {
               style={{ backgroundColor: 'var(--accent-solid)' }}
               title={
                 comparableTarget.type === 'video'
-                  ? '进入多视频并排 / 卷帘对比模式（快捷键 C）'
-                  : '进入多图并排 / 卷帘对比模式（快捷键 C）'
+                  ? '进入多视频横向 / 竖向 / 宫格 / 卷帘对比模式（快捷键 C）'
+                  : '进入多图横向 / 竖向 / 宫格 / 卷帘对比模式（快捷键 C）'
               }
             >
               <Columns2 className="w-3.5 h-3.5" />

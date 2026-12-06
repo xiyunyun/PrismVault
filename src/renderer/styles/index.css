@@ -51,6 +51,9 @@
 
   --prism-rail-gradient: linear-gradient(180deg, #38bdf8 0%, #818cf8 55%, #ec4899 100%);
   --prism-rail-glow: 0 0 10px rgba(96, 205, 255, 0.68);
+
+  --win-btn-hover: rgba(255, 255, 255, 0.11);
+  --win-btn-active: rgba(255, 255, 255, 0.18);
 }
 
 [data-theme="light"] {
@@ -98,6 +101,9 @@
 
   --prism-rail-gradient: linear-gradient(180deg, #0284c7 0%, #6366f1 55%, #db2777 100%);
   --prism-rail-glow: 0 0 8px rgba(99, 102, 241, 0.45);
+
+  --win-btn-hover: rgba(15, 23, 42, 0.085);
+  --win-btn-active: rgba(15, 23, 42, 0.15);
 }
 
 /* ==================== Backdrop Mode Overrides ==================== */
@@ -105,10 +111,10 @@
 /* Mode 2: Windows 11 Native Mica (DWM already blurs desktop wallpaper — NEVER apply CSS backdrop-filter over Mica) */
 [data-backdrop="mica"][data-theme="dark"] {
   --bg-mica: transparent;
-  --glass-titlebar: rgba(24, 25, 30, 0.14);
-  --glass-sidebar: rgba(28, 30, 36, 0.28);
-  --glass-toolbar: rgba(24, 25, 30, 0.44);
-  --glass-canvas: rgba(20, 21, 26, 0.68);
+  --glass-titlebar: rgba(24, 26, 33, 0.22);
+  --glass-sidebar: rgba(26, 29, 37, 0.36);
+  --glass-toolbar: rgba(23, 25, 32, 0.48);
+  --glass-canvas: rgba(20, 22, 28, 0.72);
   --glass-blur: 0px;
   --group-card-bg: rgba(255, 255, 255, 0.055);
   --group-card-collapsed-bg: rgba(255, 255, 255, 0.022);
@@ -116,10 +122,10 @@
 
 [data-backdrop="mica"][data-theme="light"] {
   --bg-mica: transparent;
-  --glass-titlebar: rgba(255, 255, 255, 0.14);
-  --glass-sidebar: rgba(255, 255, 255, 0.34);
-  --glass-toolbar: rgba(255, 255, 255, 0.54);
-  --glass-canvas: rgba(255, 255, 255, 0.74);
+  --glass-titlebar: rgba(255, 255, 255, 0.26);
+  --glass-sidebar: rgba(255, 255, 255, 0.42);
+  --glass-toolbar: rgba(255, 255, 255, 0.58);
+  --glass-canvas: rgba(255, 255, 255, 0.78);
   --glass-blur: 0px;
   --group-card-bg: rgba(255, 255, 255, 0.78);
   --group-card-collapsed-bg: rgba(255, 255, 255, 0.40);
@@ -214,12 +220,51 @@ body,
   font-size: 1rem;
 }
 
+/* Custom Global Canvas Background — keep all chrome harmoniously translucent across every backdrop preset */
+[data-custom-bg="on"][data-theme="dark"],
+[data-custom-bg="on"][data-backdrop="solid"][data-theme="dark"],
+[data-custom-bg="on"][data-backdrop="mica"][data-theme="dark"] {
+  --glass-titlebar: rgba(18, 21, 31, 0.56);
+  --glass-sidebar: rgba(20, 23, 34, 0.56);
+  --glass-toolbar: rgba(17, 20, 29, 0.54);
+  --glass-canvas: rgba(14, 17, 25, 0.36);
+}
+
+[data-custom-bg="on"][data-theme="light"],
+[data-custom-bg="on"][data-backdrop="solid"][data-theme="light"],
+[data-custom-bg="on"][data-backdrop="mica"][data-theme="light"] {
+  --glass-titlebar: rgba(255, 255, 255, 0.60);
+  --glass-sidebar: rgba(252, 253, 255, 0.58);
+  --glass-toolbar: rgba(255, 255, 255, 0.60);
+  --glass-canvas: rgba(250, 252, 255, 0.38);
+}
+
 /* Integrated Frameless Window Drag Regions */
 .app-drag-region {
   -webkit-app-region: drag;
 }
 .app-no-drag {
   -webkit-app-region: no-drag;
+}
+
+/* Custom WinUI 3 Window Caption Buttons */
+.prism-win-btn {
+  color: var(--text-primary);
+  background-color: transparent;
+}
+.prism-win-btn:hover {
+  background-color: var(--win-btn-hover);
+}
+.prism-win-btn:active {
+  background-color: var(--win-btn-active);
+}
+.prism-win-btn-close:hover {
+  background-color: #e81123;
+  color: #ffffff;
+}
+.prism-win-btn-close:active {
+  background-color: #c50f1f;
+  color: #ffffff;
 }
 
 /* WinUI 3 Fluent subtle scrollbars */

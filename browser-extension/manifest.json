@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "PrismVault 棱镜匣 — 网页素材采集助手",
+  "short_name": "PrismVault",
+  "version": "1.0.0",
+  "description": "一键抓取网页图片、GIF、视频与网页截图并直接导入 PrismVault（棱镜匣），支持右键采集、拖拽悬浮归组条与整页批量嗅探。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "PrismVault 棱镜匣素材采集",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "permissions": [
+    "contextMenus",
+    "cookies",
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["siteRules.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

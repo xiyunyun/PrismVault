@@ -1,6 +1,6 @@
 {
   "name": "prismvault",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "description": "PrismVault (棱镜匣) — Cross-drive zero-copy indexed media asset manager",
   "author": "Xiyun (熙云) <1619947679@qq.com>",
   "license": "MIT",
@@ -69,6 +69,10 @@
       {
         "from": "node_modules/@mlightcad/libredwg-web/wasm/libredwg-web.wasm",
         "to": "wasm/libredwg-web.wasm"
+      },
+      {
+        "from": "browser-extension",
+        "to": "browser-extension"
       }
     ],
     "asarUnpack": [

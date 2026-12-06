@@ -8,6 +8,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  powerMonitor,
   protocol,
   screen,
   shell,
@@ -22,6 +23,7 @@ import { indexScanner } from './indexer/scanner'
 import { thumbnailQueue } from './indexer/thumbnailer'
 import { cloudUpdater } from './updater'
 import { cadWorkerPool } from './indexer/cad'
+import { webClipperBridge } from './bridge/webClipperServer'
 import type { BackdropStyle } from '@shared/types'
 
 let mainWindowRef: BrowserWindow | null = null
@@ -33,6 +35,38 @@ let registeredQuickSearchShortcut: string | null = null
 let lastQuickSearchShortcutError: string | null = null
 let lastAutoUpdateCheckAt = 0
 let updateCheckInterval: ReturnType<typeof setInterval> | null = null
+const micaReapplyTimers = new WeakMap<BrowserWindow, ReturnType<typeof setTimeout>>()
+
+function reapplyWin11Mica(win: BrowserWindow, opts?: { immediate?: boolean; delayMs?: number }): void {
+  if (!isWin11MicaSupported() || win.isDestroyed() || win === quickSearchWindowRef) return
+  if (typeof win.setBackgroundMaterial !== 'function') return
+
+  const applyOnce = () => {
+    if (win.isDestroyed()) return
+    try {
+      const settings = getAllSettings()
+      nativeTheme.themeSource = settings.theme
+      win.setBackgroundMaterial('mica')
+    } catch {
+      // Ignore on unsupported OS builds
+    }
+  }
+
+  if (opts?.immediate !== false) {
+    applyOnce()
+  }
+
+  const delayMs = opts?.delayMs ?? 0
+  if (delayMs > 0) {
+    const prev = micaReapplyTimers.get(win)
+    if (prev) clearTimeout(prev)
+    const timer = setTimeout(() => {
+      micaReapplyTimers.delete(win)
+      applyOnce()
+    }, delayMs)
+    micaReapplyTimers.set(win, timer)
+  }
+}
 
 const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000 // 6 hours
 const AUTO_UPDATE_WAKE_MIN_GAP_MS = 4 * 60 * 60 * 1000 // 4 hours on tray wake
@@ -87,36 +121,23 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 export function syncWindowAppearance(theme: 'dark' | 'light', backdropStyle: BackdropStyle): void {
-  const isDark = theme === 'dark'
   const effectiveBackdrop = resolveEffectiveBackdropStyle(backdropStyle)
   const micaCapable = isWin11MicaSupported()
   nativeTheme.themeSource = theme
 
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue
-    // Exclude the transparent frameless Spotlight overlay from main-window Mica / titleBarOverlay mutations
+    // Exclude the transparent frameless Spotlight overlay from main-window Mica mutations
     if (win === quickSearchWindowRef) {
       win.webContents.send('event:quicksearch-opened')
       continue
     }
     if (micaCapable) {
-      // Keep DWM Mica initialized cleanly from window creation so dynamic CSS switching never turns black
-      if (typeof win.setBackgroundMaterial === 'function') {
-        try {
-          win.setBackgroundMaterial('mica')
-        } catch {
-          // Ignore on unsupported OS builds
-        }
-      }
+      // Keep DWM Mica initialized cleanly and re-assert after a short settle pass so
+      // theme / backdrop toggles never drop DWM composition to a black surface.
+      reapplyWin11Mica(win, { immediate: true, delayMs: 65 })
     } else {
       win.setBackgroundColor(resolveOpaqueWindowBg(theme, effectiveBackdrop))
-    }
-    if (typeof win.setTitleBarOverlay === 'function') {
-      win.setTitleBarOverlay({
-        color: '#00000000',
-        symbolColor: isDark ? '#f3f3f3' : '#1a1a1a',
-        height: 42
-      })
     }
   }
 }
@@ -430,7 +451,6 @@ export function syncAutoLaunch(enabled: boolean): void {
 
 function createMainWindow(opts?: { forceShow?: boolean }): BrowserWindow {
   const settings = getAllSettings()
-  const isDark = settings.theme === 'dark'
   const effectiveBackdrop = resolveEffectiveBackdropStyle(settings.backdropStyle)
   const micaCapable = isWin11MicaSupported()
   nativeTheme.themeSource = settings.theme
@@ -445,17 +465,12 @@ function createMainWindow(opts?: { forceShow?: boolean }): BrowserWindow {
     show: !launchedHidden,
     title: 'PrismVault — 棱镜匣',
     icon: resolveAppIconPath(),
-    // On Win11 22H2+, omit backgroundColor and initialize backgroundMaterial: 'mica' directly so Electron's
-    // DWM Mica compositor stays intact when CSS switches between transparent Mica and opaque themes.
+    // On Win11 22H2+, initialize backgroundMaterial: 'mica' directly without titleBarOverlay so
+    // custom WinUI caption buttons have reliable hover highlights and DWM Mica never drops to black.
     ...(micaCapable
       ? { backgroundMaterial: 'mica' as const }
       : { backgroundColor: resolveOpaqueWindowBg(settings.theme, effectiveBackdrop) }),
     titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#00000000',
-      symbolColor: isDark ? '#f3f3f3' : '#1a1a1a',
-      height: 42
-    },
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -467,13 +482,29 @@ function createMainWindow(opts?: { forceShow?: boolean }): BrowserWindow {
 
   hardenWebContents(win)
 
-  if (micaCapable && typeof win.setBackgroundMaterial === 'function') {
-    try {
-      win.setBackgroundMaterial('mica')
-    } catch {
-      // Ignore on unsupported OS builds
-    }
+  if (micaCapable) {
+    reapplyWin11Mica(win, { immediate: true, delayMs: 80 })
+
+    // Re-assert DWM Mica across Windows HWND state transitions (known Electron/Chromium Win11 bug
+    // where maximize/unmaximize/restore/tray-wake can drop Mica and expose a pitch-black surface)
+    win.on('show', () => reapplyWin11Mica(win, { immediate: true, delayMs: 65 }))
+    win.on('restore', () => reapplyWin11Mica(win, { immediate: true, delayMs: 65 }))
+    win.on('focus', () => reapplyWin11Mica(win, { immediate: true }))
   }
+
+  win.on('maximize', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('event:window-maximized', true)
+      if (micaCapable) reapplyWin11Mica(win, { immediate: true, delayMs: 65 })
+    }
+  })
+
+  win.on('unmaximize', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('event:window-maximized', false)
+      if (micaCapable) reapplyWin11Mica(win, { immediate: true, delayMs: 65 })
+    }
+  })
 
   win.on('close', (e) => {
     if (!isQuitting && getAllSettings().closeToTray) {
@@ -530,11 +561,19 @@ if (gotSingleInstanceLock && !isQuitRunningArg) {
   })
 
   app.whenReady().then(() => {
+    if (app.isPackaged) {
+      try {
+        app.setAsDefaultProtocolClient('prismvault')
+      } catch {
+        // ignore protocol registration errors
+      }
+    }
     initDatabase()
     cloudUpdater.init()
     registerMediaProtocol()
     registerIpcHandlers()
     watcherManager.initAll()
+    webClipperBridge.syncWithSettings().catch(() => undefined)
 
     const settings = getAllSettings()
     syncAutoLaunch(settings.autoLaunch)
@@ -571,6 +610,18 @@ if (gotSingleInstanceLock && !isQuitRunningArg) {
     app.on('activate', () => {
       showAndFocusMainWindow()
     })
+
+    // Re-assert Win11 DWM Mica after system resume / screen unlock / DPI display changes
+    if (isWin11MicaSupported()) {
+      const healMainMica = () => {
+        if (mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.isVisible()) {
+          reapplyWin11Mica(mainWindowRef, { immediate: true, delayMs: 120 })
+        }
+      }
+      powerMonitor.on('resume', healMainMica)
+      powerMonitor.on('unlock-screen', healMainMica)
+      screen.on('display-metrics-changed', healMainMica)
+    }
   })
 
   app.on('will-quit', () => {
@@ -593,6 +644,7 @@ if (gotSingleInstanceLock && !isQuitRunningArg) {
     }
     destroyAppTray()
     watcherManager.stopAll()
+    webClipperBridge.stop().catch(() => undefined)
     cadWorkerPool.dispose()
     closeDatabase()
   })

@@ -17,6 +17,7 @@ import {
   Image as ImageIcon,
   Plus,
   RefreshCw,
+  Scaling,
   Search,
   SearchX,
   Tag,
@@ -124,6 +125,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     toggleFavorite,
     openCompare,
     openImageConvert,
+    openImageResize,
     internalDragAssetIds,
     setInternalDragAssetIds,
     promptGroupDragDrop,
@@ -165,6 +167,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       toggleFavorite: s.toggleFavorite,
       openCompare: s.openCompare,
       openImageConvert: s.openImageConvert,
+      openImageResize: s.openImageResize,
       internalDragAssetIds: s.internalDragAssetIds,
       setInternalDragAssetIds: s.setInternalDragAssetIds,
       promptGroupDragDrop: s.promptGroupDragDrop,
@@ -813,7 +816,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
             style={{ backgroundColor: 'var(--accent-solid)' }}
           >
             <FolderPlus className="w-4 h-4" />
-            <span>添加第一个素材文件夹</span>
+            <span>添加第一个索引文件夹</span>
           </button>
         </div>
       ) : assets.length === 0 && !hasSubfolderSection ? (
@@ -1117,7 +1120,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
               </button>
 
               {contextTargetAssets.length >= 2 &&
-                contextTargetAssets.length <= 4 &&
+                contextTargetAssets.length <= 16 &&
                 (contextTargetAssets.every((a) => a.mediaType === 'image') ||
                   contextTargetAssets.every((a) => a.mediaType === 'video')) && (
                   <button
@@ -1142,23 +1145,63 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
 
               {contextTargetAssets.length >= 1 &&
                 contextTargetAssets.every((a) => a.mediaType === 'image') && (
-                  <button
-                    type="button"
-                    onMouseEnter={scheduleCloseGroupMenu}
-                    onClick={() => {
-                      const ids = contextTargetAssets.map((a) => a.id)
-                      setContextMenu(null)
-                      openImageConvert(ids)
-                    }}
-                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-                  >
-                    <RefreshCw className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                    <span>
-                      {contextTargetAssets.length === 1
-                        ? '转换图片格式...'
-                        : `转换图片格式 (${contextTargetAssets.length} 张)...`}
-                    </span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onMouseEnter={scheduleCloseGroupMenu}
+                      onClick={() => {
+                        const ids = contextTargetAssets.map((a) => a.id)
+                        setContextMenu(null)
+                        openImageConvert(ids)
+                      }}
+                      className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                    >
+                      <RefreshCw className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                      <span>
+                        {contextTargetAssets.length === 1
+                          ? '转换图片格式...'
+                          : `转换图片格式 (${contextTargetAssets.length} 张)...`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onMouseEnter={scheduleCloseGroupMenu}
+                      onClick={() => {
+                        const ids = contextTargetAssets.map((a) => a.id)
+                        setContextMenu(null)
+                        openImageResize(ids)
+                      }}
+                      className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                    >
+                      <Scaling className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                      <span>
+                        {contextTargetAssets.length === 1
+                          ? '修改图片尺寸...'
+                          : `修改图片尺寸 (${contextTargetAssets.length} 张)...`}
+                      </span>
+                    </button>
+
+                    {contextTargetAssets.length === 1 &&
+                      ['.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif', '.bmp', '.svg'].includes(
+                        contextTargetAssets[0].ext.toLowerCase()
+                      ) && (
+                        <button
+                          type="button"
+                          onMouseEnter={scheduleCloseGroupMenu}
+                          onClick={async () => {
+                            const targetPath = contextTargetAssets[0].filePath
+                            setContextMenu(null)
+                            await updateSettings({ customBgPath: targetPath })
+                            showToast('已设为软件全局画布背景（可在设置 → 外观与字体调整透明度与模糊）', 'success')
+                          }}
+                          className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                        >
+                          <ImageIcon className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                          <span>设为软件背景</span>
+                        </button>
+                      )}
+                  </>
                 )}
 
               <button

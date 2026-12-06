@@ -16,6 +16,7 @@ import type {
   SortOrder,
   SourceRoot,
   ThumbProgress,
+  TrashProgress,
   UpdateState
 } from '@shared/types'
 import { classifyExtension, type MediaType } from '@shared/mediaTypes'
@@ -28,6 +29,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   backdropStyle: 'aurora',
   backdropMotion: true,
+  customBgPath: '',
+  customBgOpacity: 35,
+  customBgBlur: 6,
   fontFamily: 'system',
   fontSize: 15,
   viewMode: 'waterfall',
@@ -56,6 +60,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   groupDragDropPolicy: 'ask',
   customGroupCreationMode: 'ask',
   customPhysicalGroupBaseDir: '',
+  webClipperEnabled: true,
+  webClipperPort: 39876,
+  webClipperAutoNote: true,
+  webClipperDefaultGroupId: null,
   lastSeenVersion: ''
 }
 
@@ -161,15 +169,17 @@ interface LibraryState {
   previewAssetId: number | null
   compareAssetIds: number[]
   convertAssetIds: number[]
+  resizeAssetIds: number[]
   duplicatesOpen: boolean
   internalDragAssetIds: number[]
   settingsOpen: boolean
-  settingsInitialTab: 'sources' | 'media' | 'controls' | 'appearance' | 'about'
+  settingsInitialTab: 'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about'
   leftPanelOpen: boolean
   rightPanelOpen: boolean
   scanProgress: ScanProgress
   thumbProgress: ThumbProgress
   modelThumbProgress: ThumbProgress
+  trashProgress: TrashProgress
   toast: ToastMessage | null
   confirmDialog: ConfirmDialogState | null
   importConflictDialog: ImportConflictDialogState | null
@@ -231,11 +241,13 @@ interface LibraryState {
   closeCompare: () => void
   openImageConvert: (ids: number[]) => void
   closeImageConvert: () => void
+  openImageResize: (ids: number[]) => void
+  closeImageResize: () => void
   openDuplicates: () => void
   closeDuplicates: () => void
   setInternalDragAssetIds: (ids: number[]) => void
   focusAssetById: (assetId: number) => Promise<void>
-  openSettings: (tab?: 'sources' | 'media' | 'controls' | 'appearance' | 'about') => void
+  openSettings: (tab?: 'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about') => void
   closeSettings: () => void
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
@@ -243,6 +255,7 @@ interface LibraryState {
   setScanProgress: (progress: ScanProgress) => void
   setThumbProgress: (progress: ThumbProgress) => void
   setModelThumbProgress: (progress: ThumbProgress) => void
+  setTrashProgress: (progress: TrashProgress) => void
   setUpdateState: (state: UpdateState) => void
   openUpdateModal: () => void
   closeUpdateModal: () => void
@@ -343,6 +356,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   previewAssetId: null,
   compareAssetIds: [],
   convertAssetIds: [],
+  resizeAssetIds: [],
   duplicatesOpen: false,
   internalDragAssetIds: [],
   settingsOpen: false,
@@ -352,6 +366,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   scanProgress: { running: false, scanned: 0, added: 0, updated: 0, relinked: 0, missing: 0 },
   thumbProgress: EMPTY_THUMB_PROGRESS,
   modelThumbProgress: EMPTY_THUMB_PROGRESS,
+  trashProgress: { running: false, processed: 0, total: 0, phase: 'trashing' },
   toast: null,
   confirmDialog: null,
   importConflictDialog: null,
@@ -378,6 +393,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     document.documentElement.setAttribute('data-theme', normalizedSettings.theme)
     document.documentElement.setAttribute('data-backdrop', normalizedSettings.backdropStyle)
     document.documentElement.setAttribute('data-motion', normalizedSettings.backdropMotion === false ? 'off' : 'on')
+    document.documentElement.setAttribute(
+      'data-custom-bg',
+      (normalizedSettings.customBgPath || '').trim() ? 'on' : 'off'
+    )
     applyTypographyToDocument(normalizedSettings.fontFamily, normalizedSettings.fontSize)
 
     const curVer = appInfo.version.trim().replace(/^[vV]+/, '')
@@ -727,6 +746,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (patch.backdropMotion !== undefined) {
       document.documentElement.setAttribute('data-motion', next.backdropMotion ? 'on' : 'off')
     }
+    if (patch.customBgPath !== undefined) {
+      document.documentElement.setAttribute('data-custom-bg', (next.customBgPath || '').trim() ? 'on' : 'off')
+    }
     if (patch.fontFamily !== undefined || patch.fontSize !== undefined) {
       applyTypographyToDocument(next.fontFamily, next.fontSize)
     }
@@ -828,13 +850,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   openCompare: (ids) => {
-    const unique = Array.from(new Set(ids)).slice(0, 4)
+    const unique = Array.from(new Set(ids)).slice(0, 16)
     if (unique.length < 2) return
     set({ compareAssetIds: unique, previewAssetId: null, playingAudioId: null })
   },
 
   reorderCompareAssets: (orderedIds) => {
-    const unique = Array.from(new Set(orderedIds)).slice(0, 4)
+    const unique = Array.from(new Set(orderedIds)).slice(0, 16)
     if (unique.length >= 2) {
       set({ compareAssetIds: unique })
     }
@@ -844,6 +866,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   openImageConvert: (ids) => set({ convertAssetIds: ids }),
   closeImageConvert: () => set({ convertAssetIds: [] }),
+
+  openImageResize: (ids) => set({ resizeAssetIds: ids }),
+  closeImageResize: () => set({ resizeAssetIds: [] }),
 
   openDuplicates: () => set({ duplicatesOpen: true }),
   closeDuplicates: () => set({ duplicatesOpen: false }),
@@ -896,6 +921,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   setScanProgress: (scanProgress) => set({ scanProgress }),
   setThumbProgress: (thumbProgress) => set({ thumbProgress }),
   setModelThumbProgress: (modelThumbProgress) => set({ modelThumbProgress }),
+  setTrashProgress: (trashProgress) => set({ trashProgress }),
   setUpdateState: (updateState) => set({ updateState }),
   openUpdateModal: () => set({ updateModalOpen: true }),
   closeUpdateModal: () => set({ updateModalOpen: false }),
@@ -1016,7 +1042,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     } else {
       const willCleanThumbs = settings.deleteThumbsOnRemoveSource
       const ok = await confirm({
-        title: `移除素材文件夹「${src.alias}」`,
+        title: `移除索引文件夹「${src.alias}」`,
         message: `确定从素材库中移除「${src.alias}」吗？`,
         detail: willCleanThumbs
           ? '将清除该文件夹在软件中的记录、备注与分组关联，并同步清理对应缩略图缓存（可在「设置 → 媒体与缓存」中关闭）；不会删除硬盘上的任何原文件。'
@@ -1044,7 +1070,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       details.push(`清理 ${res.removedThumbs} 个缩略图缓存`)
     }
     showToast(
-      details.length > 0 ? `已移除「${src.alias}」（${details.join('，')}）` : `已移除素材文件夹「${src.alias}」`,
+      details.length > 0 ? `已移除「${src.alias}」（${details.join('，')}）` : `已移除索引文件夹「${src.alias}」`,
       res.trashedFiles > 0 ? 'info' : 'info'
     )
     await refreshAll()
