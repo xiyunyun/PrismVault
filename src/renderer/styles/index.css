@@ -54,6 +54,22 @@
 
   --win-btn-hover: rgba(255, 255, 255, 0.11);
   --win-btn-active: rgba(255, 255, 255, 0.18);
+
+  /* Categorized Changelog Card & Badge Tokens */
+  --changelog-card-bg: rgba(255, 255, 255, 0.032);
+  --changelog-card-border: rgba(255, 255, 255, 0.085);
+  --tag-feature-bg: rgba(16, 185, 129, 0.14);
+  --tag-feature-border: rgba(52, 211, 153, 0.34);
+  --tag-feature-text: #6ee7b7;
+  --tag-feature-dot: #34d399;
+  --tag-improve-bg: rgba(59, 130, 246, 0.15);
+  --tag-improve-border: rgba(96, 165, 250, 0.35);
+  --tag-improve-text: #93c5fd;
+  --tag-improve-dot: #60a5fa;
+  --tag-fix-bg: rgba(245, 158, 11, 0.14);
+  --tag-fix-border: rgba(251, 191, 36, 0.35);
+  --tag-fix-text: #fcd34d;
+  --tag-fix-dot: #fbbf24;
 }
 
 [data-theme="light"] {
@@ -104,6 +120,22 @@
 
   --win-btn-hover: rgba(15, 23, 42, 0.085);
   --win-btn-active: rgba(15, 23, 42, 0.15);
+
+  /* Categorized Changelog Card & Badge Tokens */
+  --changelog-card-bg: #f8fafc;
+  --changelog-card-border: rgba(15, 23, 42, 0.09);
+  --tag-feature-bg: #e7f8f0;
+  --tag-feature-border: #a7e3c5;
+  --tag-feature-text: #0f7b4b;
+  --tag-feature-dot: #169c61;
+  --tag-improve-bg: #e8f2ff;
+  --tag-improve-border: #b3d2fc;
+  --tag-improve-text: #1d5fd6;
+  --tag-improve-dot: #2b6fe6;
+  --tag-fix-bg: #fef6e4;
+  --tag-fix-border: #f3d28e;
+  --tag-fix-text: #a16207;
+  --tag-fix-dot: #c97a10;
 }
 
 /* ==================== Backdrop Mode Overrides ==================== */

@@ -1,6 +1,4 @@
 import React, { useEffect } from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertCircle,
@@ -20,7 +18,7 @@ import {
 } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { AppLogo } from './AppLogo'
-import { SAFE_MARKDOWN_COMPONENTS } from '../utils/markdown'
+import { ChangelogBlocks, ReleaseNotesView } from './ChangelogBlocks'
 import { formatDateTime, formatFileSize } from '@shared/mediaTypes'
 import { getChangelogForVersion } from '@shared/changelog'
 
@@ -195,21 +193,7 @@ export const UpdateModal: React.FC = () => {
             <div className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
               更新内容
             </div>
-            <div
-              className="rounded-xl border p-4 markdown-body text-xs leading-relaxed"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-subtle)'
-              }}
-            >
-              {release.notes ? (
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
-                  {release.notes}
-                </ReactMarkdown>
-              ) : (
-                <div style={{ color: 'var(--text-muted)' }}>本次版本暂无详细更新日志，可前往 Releases 页面查看。</div>
-              )}
-            </div>
+            <ReleaseNotesView version={release.version} notes={release.notes} />
           </div>
 
           {/* Downloading Progress */}
@@ -586,32 +570,7 @@ export const WhatsNewModal: React.FC = () => {
             </div>
           )}
 
-          <div
-            className="rounded-xl border p-4 markdown-body text-xs leading-relaxed"
-            style={{
-              backgroundColor: 'var(--bg-elevated)',
-              borderColor: 'var(--border-subtle)'
-            }}
-          >
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              components={{
-                a: ({ href, children }) => (
-                  <a
-                    href={href}
-                    onClick={(e) => {
-                      e.preventDefault()
-                      if (href) window.api.system.openExternalUrl(href)
-                    }}
-                  >
-                    {children}
-                  </a>
-                )
-              }}
-            >
-              {entry.notes}
-            </ReactMarkdown>
-          </div>
+          <ChangelogBlocks sections={entry.sections} />
         </div>
 
         {/* Footer */}
@@ -625,14 +584,31 @@ export const WhatsNewModal: React.FC = () => {
           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             关闭后本版本不再弹出
           </span>
-          <button
-            type="button"
-            onClick={() => dismissWhatsNew()}
-            className="h-9 px-5 rounded-md text-xs font-medium text-white cursor-pointer hover:opacity-95 shrink-0"
-            style={{ backgroundColor: 'var(--accent-solid)' }}
-          >
-            我知道了
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                await dismissWhatsNew()
+                openSettings('changelog')
+              }}
+              className="h-9 px-3.5 rounded-md border text-xs font-medium cursor-pointer hover:bg-[var(--bg-hover)]"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              查看完整更新日志
+            </button>
+            <button
+              type="button"
+              onClick={() => dismissWhatsNew()}
+              className="h-9 px-5 rounded-md text-xs font-medium text-white cursor-pointer hover:opacity-95 shrink-0"
+              style={{ backgroundColor: 'var(--accent-solid)' }}
+            >
+              我知道了
+            </button>
+          </div>
         </div>
       </div>
     </div>

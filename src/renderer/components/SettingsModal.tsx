@@ -1,7 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -22,6 +20,7 @@ import {
   Globe,
   HardDrive,
   Heart,
+  History,
   Image as ImageIcon,
   Info,
   Moon,
@@ -44,10 +43,11 @@ import {
 } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { FONT_PRESETS, FONT_SIZE_PRESETS } from '../utils/fonts'
-import { SAFE_MARKDOWN_COMPONENTS } from '../utils/markdown'
+import { ALL_CHANGELOG_ENTRIES, type ChangelogCategory } from '@shared/changelog'
 import { flattenGroupTree, getCustomBgMediaUrl } from '../utils/mediaUrl'
 import { formatDateTime, formatFileSize } from '@shared/mediaTypes'
 import { AppLogo } from './AppLogo'
+import { ChangelogBlocks, ReleaseNotesView } from './ChangelogBlocks'
 import { StructuredGroupInfoTooltip } from './StructuredGroupInfoTooltip'
 import type {
   BackdropStyle,
@@ -121,7 +121,8 @@ export const SettingsModal: React.FC = () => {
     }))
   )
 
-  const [tab, setTab] = useState<'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about'>('sources')
+  const [tab, setTab] = useState<'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about' | 'changelog'>('sources')
+  const [changelogFilter, setChangelogFilter] = useState<ChangelogCategory | 'all'>('all')
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [clipboardStats, setClipboardStats] = useState<ClipboardStats | null>(null)
   const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null)
@@ -381,7 +382,8 @@ export const SettingsModal: React.FC = () => {
             { id: 'controls' as const, label: '操作与交互', icon: Mouse },
             { id: 'webclipper' as const, label: '浏览器插件', icon: Puzzle },
             { id: 'appearance' as const, label: '外观与字体', icon: Palette },
-            { id: 'about' as const, label: '关于 PrismVault', icon: Info }
+            { id: 'about' as const, label: '关于 PrismVault', icon: Info },
+            { id: 'changelog' as const, label: '更新日志', icon: History }
           ].map((item) => {
             const Icon = item.icon
             const active = tab === item.id
@@ -430,6 +432,7 @@ export const SettingsModal: React.FC = () => {
               {tab === 'webclipper' && '浏览器素材采集插件（Edge / Chrome）'}
               {tab === 'appearance' && '外观主题、字体与高分屏适配'}
               {tab === 'about' && '关于 PrismVault · 棱镜匣'}
+              {tab === 'changelog' && '更新日志'}
             </h3>
             <button
               type="button"
@@ -2762,18 +2765,14 @@ export const SettingsModal: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Changelog Markdown */}
+                        {/* Changelog Cards */}
                         {updateState.release.notes && (
-                          <div
-                            className="rounded-md border p-3 max-h-44 overflow-y-auto markdown-body text-xs"
-                            style={{
-                              backgroundColor: 'var(--bg-elevated)',
-                              borderColor: 'var(--border-subtle)'
-                            }}
-                          >
-                            <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
-                              {updateState.release.notes}
-                            </ReactMarkdown>
+                          <div className="max-h-56 overflow-y-auto pr-0.5">
+                            <ReleaseNotesView
+                              version={updateState.release.version}
+                              notes={updateState.release.notes}
+                              compact
+                            />
                           </div>
                         )}
 
@@ -3151,6 +3150,153 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                 </div>
               </div>
             )}
+
+            {/* ==================== TAB 7: Changelog ==================== */}
+            {tab === 'changelog' && (() => {
+              const currentCleanVer = (appInfo?.version || '').trim().replace(/^[vV]+/, '')
+              const filterOptions: Array<{
+                id: ChangelogCategory | 'all'
+                label: string
+                bg?: string
+                border?: string
+                text?: string
+              }> = [
+                { id: 'all', label: '全部' },
+                {
+                  id: 'feature',
+                  label: '新增功能',
+                  bg: 'var(--tag-feature-bg)',
+                  border: 'var(--tag-feature-border)',
+                  text: 'var(--tag-feature-text)'
+                },
+                {
+                  id: 'improvement',
+                  label: '体验优化',
+                  bg: 'var(--tag-improve-bg)',
+                  border: 'var(--tag-improve-border)',
+                  text: 'var(--tag-improve-text)'
+                },
+                {
+                  id: 'fix',
+                  label: '问题修复',
+                  bg: 'var(--tag-fix-bg)',
+                  border: 'var(--tag-fix-border)',
+                  text: 'var(--tag-fix-text)'
+                }
+              ]
+              const visibleEntries = ALL_CHANGELOG_ENTRIES.filter(
+                (entry) =>
+                  changelogFilter === 'all' ||
+                  entry.sections.some((s) => s.category === changelogFilter && s.items.length > 0)
+              )
+              return (
+                <div className="space-y-5">
+                  {/* Top Summary & Category Filter Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pb-1">
+                    <div className="text-xs flex items-center gap-2" style={{ color: 'var(--text-secondary)' }}>
+                      <span>共记录 {ALL_CHANGELOG_ENTRIES.length} 个版本更新</span>
+                      {currentCleanVer && (
+                        <span
+                          className="px-2 py-0.5 rounded-full font-mono text-[11px] font-medium"
+                          style={{ backgroundColor: 'var(--bg-active)', color: 'var(--accent)' }}
+                        >
+                          当前 v{currentCleanVer}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {filterOptions.map((opt) => {
+                        const active = changelogFilter === opt.id
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setChangelogFilter(opt.id)}
+                            className="h-7 px-2.5 rounded-md border text-xs font-medium cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: active
+                                ? opt.bg || 'var(--bg-active)'
+                                : 'var(--bg-elevated)',
+                              borderColor: active
+                                ? opt.border || 'var(--accent)'
+                                : 'var(--border-subtle)',
+                              color: active
+                                ? opt.text || 'var(--accent)'
+                                : 'var(--text-secondary)'
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Version Cards */}
+                  <div className="space-y-4">
+                    {visibleEntries.map((entry) => {
+                      const isCurrent = entry.version === currentCleanVer
+                      return (
+                        <section
+                          key={entry.version}
+                          className="rounded-xl border overflow-hidden"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: isCurrent ? 'var(--accent)' : 'var(--border-strong)',
+                            boxShadow: 'var(--card-shadow)'
+                          }}
+                        >
+                          <div
+                            className="px-4 py-3 border-b space-y-1.5"
+                            style={{
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)'
+                            }}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className="px-2 py-0.5 rounded-md font-mono text-xs font-semibold border"
+                                  style={{
+                                    backgroundColor: isCurrent ? 'var(--accent-solid)' : 'var(--bg-surface)',
+                                    borderColor: isCurrent ? 'var(--accent-solid)' : 'var(--border-subtle)',
+                                    color: isCurrent ? '#ffffff' : 'var(--text-primary)'
+                                  }}
+                                >
+                                  v{entry.version}
+                                </span>
+                                {isCurrent && (
+                                  <span
+                                    className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                                    style={{ backgroundColor: 'var(--bg-active)', color: 'var(--accent)' }}
+                                  >
+                                    当前版本
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                                {entry.date}
+                              </span>
+                            </div>
+                            <h4 className="text-sm font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
+                              {entry.title}
+                            </h4>
+                          </div>
+
+                          <div className="p-3.5">
+                            <ChangelogBlocks
+                              sections={entry.sections}
+                              filterCategory={changelogFilter}
+                            />
+                          </div>
+                        </section>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })()}
           </div>
         </div>
       </div>

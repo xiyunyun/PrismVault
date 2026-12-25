@@ -174,7 +174,7 @@ interface LibraryState {
   duplicatesOpen: boolean
   internalDragAssetIds: number[]
   settingsOpen: boolean
-  settingsInitialTab: 'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about'
+  settingsInitialTab: 'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about' | 'changelog'
   settingsBusy: boolean
   leftPanelOpen: boolean
   rightPanelOpen: boolean
@@ -251,7 +251,7 @@ interface LibraryState {
   closeDuplicates: () => void
   setInternalDragAssetIds: (ids: number[]) => void
   focusAssetById: (assetId: number) => Promise<void>
-  openSettings: (tab?: 'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about') => void
+  openSettings: (tab?: 'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about' | 'changelog') => void
   closeSettings: () => void
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
