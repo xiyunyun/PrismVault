@@ -155,6 +155,40 @@ export function applyMirrorPrefix(rawUrl: string, mirrorPrefix: string): string 
   return `${normalized}${rawUrl}`
 }
 
+function isOfficialReleaseDownloadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.hostname.toLowerCase() !== 'github.com') return false
+    const expectedPrefix = `/${GITHUB_OWNER.toLowerCase()}/${GITHUB_REPO.toLowerCase()}/releases/download/`
+    return parsed.pathname.toLowerCase().startsWith(expectedPrefix)
+  } catch {
+    return false
+  }
+}
+
+function isOfficialRepoPageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.hostname.toLowerCase() !== 'github.com') return false
+    const expectedPrefix = `/${GITHUB_OWNER.toLowerCase()}/${GITHUB_REPO.toLowerCase()}`
+    const pathLower = parsed.pathname.toLowerCase()
+    return pathLower === expectedPrefix || pathLower.startsWith(`${expectedPrefix}/`)
+  } catch {
+    return false
+  }
+}
+
+function isLocalDevUrl(rawUrl: string): boolean {
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(rawUrl)
+}
+
+function extractVersionFromFileName(fileName: string): string | null {
+  const m = /(?:^|[^0-9])(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|pre)[0-9A-Za-z.-]*)?)(?=$|[^0-9])/i.exec(fileName)
+  return m ? m[1] : null
+}
+
 function isGitHubDownloadUrl(rawUrl: string): boolean {
   try {
     const host = new URL(rawUrl).hostname.toLowerCase()
@@ -280,7 +314,8 @@ export function pickReleaseAssets(
 function parseStaticManifestToRelease(
   raw: StaticManifestRaw,
   installType: AppInstallType,
-  checkSource: string
+  checkSource: string,
+  allowDevLocal = false
 ): UpdateReleaseInfo | null {
   const rawVer = raw.version?.trim() || raw.tagName?.trim()
   if (!rawVer) return null
@@ -288,13 +323,18 @@ function parseStaticManifestToRelease(
   const tagName = raw.tagName?.trim() || `v${version}`
 
   const toAsset = (item: StaticManifestAssetRaw | null | undefined, kind: 'installer' | 'portable'): UpdateAssetInfo | null => {
-    if (!item || !item.name?.trim() || !item.downloadUrl?.trim() || !/^https?:\/\//i.test(item.downloadUrl.trim())) {
+    const trimmedUrl = item?.downloadUrl?.trim() || ''
+    if (!item || !item.name?.trim() || !trimmedUrl) {
+      return null
+    }
+    const urlAllowed = isOfficialReleaseDownloadUrl(trimmedUrl) || (allowDevLocal && isLocalDevUrl(trimmedUrl))
+    if (!urlAllowed) {
       return null
     }
     return {
       name: item.name.trim(),
       size: Number(item.size ?? 0),
-      downloadUrl: item.downloadUrl.trim(),
+      downloadUrl: trimmedUrl,
       kind,
       sha256: normalizeSha256(item.sha256)
     }
@@ -313,13 +353,19 @@ function parseStaticManifestToRelease(
         .filter((m) => /^https?:\/\//i.test(m))
     : undefined
 
+  const rawHtmlUrl = raw.htmlUrl?.trim() || ''
+  const htmlUrl =
+    isOfficialRepoPageUrl(rawHtmlUrl) || (allowDevLocal && isLocalDevUrl(rawHtmlUrl))
+      ? rawHtmlUrl
+      : `${GITHUB_RELEASES_URL}/tag/${tagName}`
+
   return {
     version,
     tagName,
     name: raw.name?.trim() || `PrismVault v${version}`,
     notes: raw.notes?.trim() || '',
     publishedAt: raw.publishedAt ?? null,
-    htmlUrl: raw.htmlUrl?.trim() || `${GITHUB_RELEASES_URL}/tag/${tagName}`,
+    htmlUrl,
     installerAsset,
     portableAsset,
     recommendedAsset,
@@ -370,6 +416,40 @@ async function cleanupOldUpdateFiles(keepFileName: string): Promise<void> {
   }
 }
 
+async function cleanupObsoleteUpdateFiles(currentVersion: string): Promise<void> {
+  try {
+    const dir = path.join(app.getPath('userData'), 'updates')
+    if (!fs.existsSync(dir)) return
+    const files = await fsp.readdir(dir)
+    const now = Date.now()
+    const maxPartAgeMs = 7 * 24 * 60 * 60 * 1000
+    await Promise.all(
+      files.map(async (file) => {
+        const fullPath = path.join(dir, file)
+        if (file.toLowerCase().endsWith('.part')) {
+          try {
+            const st = await fsp.stat(fullPath)
+            if (st.isFile() && now - st.mtimeMs > maxPartAgeMs) {
+              await fsp.unlink(fullPath).catch(() => undefined)
+            }
+          } catch {
+            // ignore stat errors
+          }
+          return
+        }
+        if (/\.(exe|zip)$/i.test(file)) {
+          const fileVer = extractVersionFromFileName(file)
+          if (fileVer && compareSemver(fileVer, currentVersion) <= 0) {
+            await fsp.unlink(fullPath).catch(() => undefined)
+          }
+        }
+      })
+    )
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
 function formatNetworkError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err)
   if (/SHA-256|完整性校验/i.test(raw)) {
@@ -391,6 +471,7 @@ function formatNetworkError(err: unknown): string {
 class CloudUpdater extends EventEmitter {
   private state: UpdateState
   private downloadAbort: AbortController | null = null
+  private startupCleanupScheduled = false
 
   constructor() {
     super()
@@ -411,6 +492,14 @@ class CloudUpdater extends EventEmitter {
       ...this.state,
       currentVersion: app.getVersion(),
       installType: detectInstallType()
+    }
+    if (!this.startupCleanupScheduled) {
+      this.startupCleanupScheduled = true
+      setTimeout(() => {
+        if (this.state.status !== 'downloading') {
+          cleanupObsoleteUpdateFiles(app.getVersion()).catch(() => undefined)
+        }
+      }, 4500)
     }
   }
 
@@ -481,7 +570,7 @@ class CloudUpdater extends EventEmitter {
       if ('tag_name' in raw) {
         return parseGitHubReleaseToRelease(raw as unknown as GitHubReleaseRaw, installType, '本地测试源')
       }
-      return parseStaticManifestToRelease(raw as unknown as StaticManifestRaw, installType, '本地测试清单')
+      return parseStaticManifestToRelease(raw as unknown as StaticManifestRaw, installType, '本地测试清单', true)
     }
 
     const settings = getAllSettings()
@@ -600,8 +689,14 @@ class CloudUpdater extends EventEmitter {
   private async buildOrderedDownloadRoutes(
     rawUrl: string,
     remoteMirrors?: string[],
-    customMirror?: string
+    customMirror?: string,
+    allowMirrors = true
   ): Promise<DownloadRoute[]> {
+    // Never route unverified downloads (missing SHA-256) through third-party or custom mirrors
+    if (!allowMirrors) {
+      return [{ label: 'GitHub 直连', url: rawUrl, isMirror: false }]
+    }
+
     // Non-GitHub direct CDN/OSS/R2 URLs (e.g. future Cloudflare R2 / Aliyun OSS): use directly without GitHub proxies
     if (!isGitHubDownloadUrl(rawUrl)) {
       return [{ label: '官方高速直连', url: rawUrl, isMirror: false }]
@@ -806,10 +901,14 @@ class CloudUpdater extends EventEmitter {
     try {
       const partStat = await fsp.stat(partPath)
       if (partStat.isFile() && partStat.size > 0) {
-        if (asset.size > 0 && partStat.size >= asset.size) {
+        if (asset.size > 0 && partStat.size > asset.size) {
+          await fsp.unlink(partPath).catch(() => undefined)
+          existingBytes = 0
+        } else if (asset.size > 0 && partStat.size === asset.size) {
           return { transferredBytes: partStat.size, totalBytes: asset.size }
+        } else {
+          existingBytes = partStat.size
         }
-        existingBytes = partStat.size
       }
     } catch {
       existingBytes = 0
@@ -828,6 +927,8 @@ class CloudUpdater extends EventEmitter {
     }
 
     let writeStream: fs.WriteStream | null = null
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+    let writeStreamError: Error | null = null
 
     try {
       const reqHeaders: Record<string, string> = {
@@ -883,7 +984,11 @@ class CloudUpdater extends EventEmitter {
       }
 
       writeStream = fs.createWriteStream(partPath, { flags: resumed ? 'a' : 'w' })
-      const reader = response.body.getReader()
+      writeStream.on('error', (err) => {
+        writeStreamError = err
+        routeAbort.abort(err)
+      })
+      reader = response.body.getReader()
       let transferredBytes = existingBytes
       let lastReportAt = Date.now()
       let lastReportBytes = transferredBytes
@@ -903,17 +1008,28 @@ class CloudUpdater extends EventEmitter {
       })
 
       while (true) {
+        if (writeStreamError) throw writeStreamError
         resetStallTimer()
         const { done, value } = await reader.read()
         if (done) break
         if (!value || value.byteLength === 0) continue
+        if (writeStreamError) throw writeStreamError
 
         if (!writeStream.write(value)) {
           await new Promise<void>((resolve, reject) => {
-            writeStream!.once('drain', resolve)
-            writeStream!.once('error', reject)
+            const onDrain = () => {
+              writeStream?.off('error', onErr)
+              resolve()
+            }
+            const onErr = (err: Error) => {
+              writeStream?.off('drain', onDrain)
+              reject(err)
+            }
+            writeStream!.once('drain', onDrain)
+            writeStream!.once('error', onErr)
           })
         }
+        if (writeStreamError) throw writeStreamError
 
         transferredBytes += value.byteLength
         const now = Date.now()
@@ -940,11 +1056,18 @@ class CloudUpdater extends EventEmitter {
       }
 
       if (stallTimer) clearTimeout(stallTimer)
+      if (writeStreamError) throw writeStreamError
       await new Promise<void>((resolve, reject) => {
-        writeStream!.end(() => resolve())
-        writeStream!.once('error', reject)
+        const ws = writeStream!
+        const onErr = (err: Error) => reject(err)
+        ws.once('error', onErr)
+        ws.end(() => {
+          ws.off('error', onErr)
+          resolve()
+        })
       })
       writeStream = null
+      if (writeStreamError) throw writeStreamError
 
       if (transferredBytes <= 0) {
         throw new Error('下载的文件为空')
@@ -957,10 +1080,21 @@ class CloudUpdater extends EventEmitter {
     } finally {
       if (stallTimer) clearTimeout(stallTimer)
       masterSignal.removeEventListener('abort', onMasterAbort)
-      if (writeStream) {
+      if (reader) {
+        await reader.cancel().catch(() => undefined)
+        reader = null
+      }
+      if (writeStream && !writeStream.destroyed && !writeStream.writableEnded) {
+        const ws = writeStream
         await new Promise<void>((resolve) => {
-          writeStream!.end(() => resolve())
-        }).catch(() => undefined)
+          const onFinish = () => resolve()
+          ws.once('error', onFinish)
+          try {
+            ws.end(onFinish)
+          } catch {
+            resolve()
+          }
+        })
       }
     }
   }
@@ -1061,7 +1195,8 @@ class CloudUpdater extends EventEmitter {
       const routes = await this.buildOrderedDownloadRoutes(
         asset.downloadUrl,
         release.mirrors,
-        settings.updateMirrorUrl
+        settings.updateMirrorUrl,
+        Boolean(asset.sha256)
       )
 
       if (controller.signal.aborted) {

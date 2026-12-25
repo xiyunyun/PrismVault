@@ -1,10 +1,10 @@
 {
-  "version": "1.0.0",
-  "tagName": "v1.0.0",
-  "name": "PrismVault v1.0.0",
-  "publishedAt": "2026-12-06T06:27:49.739Z",
-  "htmlUrl": "https://github.com/xiyunyun/PrismVault/releases/tag/v1.0.0",
-  "notes": "### PrismVault v1.0.0 — 官方浏览器采集扩展（Edge / Chrome）、多图/视频宫格对比、图片改尺寸、自定义全局背景与原生批量删图加速\n\n- **官方浏览器素材采集扩展（Edge / Chrome 通用 Manifest V3）**：随安装包与便携版自动附带 `browser-extension` 目录，内置仅监听本机 `127.0.0.1` 的安全接收服务，并在「设置 → 浏览器插件」提供连接看板、端口配置、一键打开插件文件夹与 3 步安装指南。支持 **树状多级右键采集**、**网页拖拽图片底部毛玻璃多层级级联归组条**（悬停无限级展开子目录、穿透网站透明遮罩）、**整页高性能批量嗅探面板**（分批增量加载、实时导入进度、支持图片 / GIF / 视频 / B站 DASH 音画无损合并 / X 多清晰度 `.m3u8` 自动择优 / `blob:` 与 `<canvas>` 抓取）以及 **可见区 / 框选区域高清截图**；内置 Pixiv（真 `img-original` 多级回退）、ArtStation（`4k` → `large`）、X/Twitter（`name=orig`）、花瓣、Pinterest、小红书、微博、B站、Behance、Dribbble 原图高清升级与 Cookie + Referer 防盗链通道，采集后自动将原网页标题与链接写入素材备注并无缝兼容实体目录路由。\n- **更新后内置浏览器扩展引导弹窗**：首次升级至 v1.0.0 时在更新弹窗顶部重点提示浏览器扩展功能，支持一键直达「设置 → 浏览器插件」查看 3 步安装指南或直接打开插件目录。\n- **Windows 原生批量移入回收站加速 & 独立删除进度小浮窗（批量删图最高提速近 5 倍）**：重构全部批量删除路径（画布多选移入回收站、重复文件清理、移除剪贴板导入目录、批量格式转换/改尺寸后删原图、Eagle 迁移删原件），在 Windows 上批量删除（10 项及以上）改为通过原生 `SHFileOperationW` 分批送入回收站（每批 200 项单次系统调用，超长路径与被占用文件自动逐个安全回退），配合批量数据库查询、32 并发缩略图缓存清理与目录监听防抖；删除期间右下角自动弹出独立「正在删除文件」进度小浮窗，实时显示 `已删 / 总数`、百分比进度条与索引清理状态。\n- **图片 & 视频对比新增「宫格排列」模式（支持 2–16 项）**：解除原有 4 项上限，支持选中 2–16 张图片或 2–16 个视频同时对比；新增「宫格」模式并可自由切换列数（自动 / 2列 / 3列 / 4列），选中 4 项及以上自动默认进入宫格视图（2×2、3×2、3×3、4×3、4×4 等），完整保留拖拽排序、同步/独立缩放与同步播放。\n- **单张 & 批量修改图片尺寸 + 格式转换画质滑块修复**：在右键菜单与右侧信息栏「转换图片格式」正下方新增「修改图片尺寸」入口，支持指定像素（锁定/自由比例、拉伸或居中裁剪）、按百分比缩放、限制最长边/最短边与「不放大原图」开关，支持原文件夹另存（自动加 `_宽x高` 后缀）、另存指定目录或直接覆盖原图并实时刷新尺寸与缩略图；修复格式转换弹窗画质滑块 `90%` 标签错位居中的问题，改为数学线性刻度并新增快捷画质预设。\n- **自定义全局画布背景（不透明度 + 模糊度）**：在「设置 → 外观与字体」支持自定义任意本地图片作为全局画布背景（或右键单张图片「设为软件背景」），自由调节不透明度（5%–100%）与模糊度（0–40px），精准固定于最底层渲染并自动平衡面板通透度，零层级错乱。\n- **窗口控制按钮悬停修复 & Win11 原生云母（Mica）防变黑加固**：采用自定义 WinUI 3 窗口控制按钮彻底修复最小化/最大化按钮无悬停高亮问题；移除对 Win32 非客户区帧的干扰并为窗口恢复/最大化/还原/休眠唤醒与显示变更加入 DWM 云母防抖自愈重应用机制，解决 Win11 云母皮肤偶发变黑问题；侧栏标题微调为「用户分组」与「索引文件夹」。",
+  "version": "1.1.0",
+  "tagName": "v1.1.0",
+  "name": "PrismVault v1.1.0",
+  "publishedAt": "2026-12-25T11:16:32.058Z",
+  "htmlUrl": "https://github.com/xiyunyun/PrismVault/releases/tag/v1.1.0",
+  "notes": "### PrismVault v1.1.0 — 安装包大幅瘦身、全链路性能提速、浏览器采集扩展满血升级与高频快捷键体验打磨\n\n- **安装包大幅瘦身与冷启动提速**：清理 9 个纯前端及已内联依赖、排除 `ag-psd` 缓存与源码目录并精简 52 个冗余语言包（保留 `zh-CN` / `en-US` / `zh-TW`）；延后启动目录监听、桥接服务与自动扫描，按需懒加载 `ag-psd` 与 `music-metadata`；`Alt + Space` 极速搜图浮窗独立入口分包，内嵌预览、对比与各重型弹窗全面改为 `React.lazy` 按需加载。\n- **核心稳定性、安全性与防误触修复**：修复「我的收藏」视图取消收藏导致的白屏锁死、深度滚动分页失效与 3D 模型显存泄漏；SQLite 引入 `PRAGMA user_version` 门控与 `busy_timeout`，杜绝同名虚拟分组被启动回填误改；修复批量移入回收站 `stderr` 4KB 死锁与异步 `EPIPE` 崩溃；主窗口与搜图浮窗开启 `sandbox: true` 并收紧生产 `file://` 导航与缩略图路径校验；危险确认弹窗默认聚焦「取消」且禁回车误触，图片覆盖原图前新增危险二次确认，清理重复文件/迁移期间禁止误关弹窗。\n- **数据层与重型媒体引擎全面加速**：新增 `AppSettings` 内存缓存、SQLite 复合索引与顶层递归 CTE，大幅提速目录迁移、分组预览图与颜色/名称排序；协议层改轻量路由并按需失效缓存；目录监听升级为 4 并发队列与引用计数抑制，扫描与重名输出防并发覆写；数据库备份改用 `VACUUM INTO` 原子备份；CAD 线程池增加 75 秒空闲释放 WASM 内存，PSD 合成消除中间 PNG 编解码，FFmpeg 缓存 `libwebp` 探测并限制竖屏缩略图高度，Eagle 迁移升级为 4 并发批量事务。\n- **浏览器采集扩展与本地桥接满血升级**：保留 `rawUrl` 与候选回退链修复 Pixiv / ArtStation / Pinterest / X / 微博二次升级 404；MV3 `chrome.storage.session` 持久化防休眠丢数据，B 站 SPA 切集自动清理旧流，`srcset` 逗号安全解析；新增 `declarativeNetRequest` 防盗链规则解决弹窗裂图；支持目标域 Cookie 隔离、无感安全校验（禁回环 SSRF、FFmpeg 头清洗与协议白名单、安全扩展名白名单）、跨盘同盘零双写、断连回收孤儿 FFmpeg 与 `39876–39880` 端口自动顺延；支持分组懒获取、`groupsVersion` 防右键菜单风暴、`<canvas>` 按需全尺寸导出与批量导入取消/失败项一键重试。\n- **前端流畅度、高频快捷键与 4K 体验打磨**：`VideoCompareView` 消除 10Hz 全树重绘与键盘重绑并在卸载时主动释放多路解码器；核心栏位全面 `React.memo` 并隔离进度与选区订阅；补齐 `Ctrl + F` 搜索（框内 `Esc` 清空/失焦）、`Enter` 预览、`↑ ↓ ← →` 画布导航、`R / Shift + R` 旋转与 `Delete` 移至回收站；新增画布底部紧凑多选快捷操作条；外观滑块即时预览并 180ms 防抖保存，记忆左右栏宽，卡片底栏高度按 4K 字号等比自适应，云更新支持启动自动清理旧版已安装更新包与官方域名白名单校验。",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "PrismVault.Setup.1.0.0.exe",
-      "size": 107844558,
-      "sha256": "7f739e31e176dbfb97cb75b74ea60c089cc4f4f48a92fc20dd9d5430f0c64cf2",
-      "downloadUrl": "https://github.com/xiyunyun/PrismVault/releases/download/v1.0.0/PrismVault.Setup.1.0.0.exe"
+      "name": "PrismVault.Setup.1.1.0.exe",
+      "size": 87321667,
+      "sha256": "a69d88db636943144e83ae2a24a2a18f59adf6cdcf02b505496f297e137bb7ce",
+      "downloadUrl": "https://github.com/xiyunyun/PrismVault/releases/download/v1.1.0/PrismVault.Setup.1.1.0.exe"
     },
     "portable": {
-      "name": "PrismVault-1.0.0-win.zip",
-      "size": 146104299,
-      "sha256": "df3202e5e78e91f892e4c54194f08da8ce881636663a8706134e801a1d23580d",
-      "downloadUrl": "https://github.com/xiyunyun/PrismVault/releases/download/v1.0.0/PrismVault-1.0.0-win.zip"
+      "name": "PrismVault-1.1.0-win.zip",
+      "size": 119022786,
+      "sha256": "20296bf56733866c83657b6fe6f5f67d1ec55b1dc63e62f5c29fe92bf8128f26",
+      "downloadUrl": "https://github.com/xiyunyun/PrismVault/releases/download/v1.1.0/PrismVault-1.1.0-win.zip"
     }
   }
 }

@@ -16,16 +16,21 @@
   const btnCaptureRegion = document.getElementById('btn-capture-region')
   const btnRescan = document.getElementById('btn-rescan')
   const toggleHideSmall = document.getElementById('toggle-hide-small')
+  const hideSmallLabel = toggleHideSmall.closest('label')
   const btnSelectAll = document.getElementById('btn-select-all')
   const mediaGrid = document.getElementById('media-grid')
   const statusMsg = document.getElementById('status-msg')
+  const btnRetryFailed = document.getElementById('btn-retry-failed')
+  const btnCancelImport = document.getElementById('btn-cancel-import')
   const btnImport = document.getElementById('btn-import')
 
   let isOnline = false
+  let minSizeFilter = 120
   let allItems = []
   let filteredItems = []
   let renderedCount = 0
   let selectedUrls = new Set()
+  let failedMap = new Map()
   let activeFilter = 'all'
   let activeTabId = null
   let currentPageTitle = ''
@@ -55,12 +60,43 @@
     return val === '' ? null : Number(val)
   }
 
+  function syncRetryAndCancelButtons() {
+    btnCancelImport.classList.toggle('hidden', !importing)
+    const failCount = failedMap.size
+    btnRetryFailed.classList.toggle('hidden', importing || failCount === 0)
+    btnRetryFailed.textContent = `重试失败 (${failCount})`
+  }
+
+  function syncSelectAllLabel() {
+    const allSelected = filteredItems.length > 0 && filteredItems.every((it) => selectedUrls.has(it.url))
+    btnSelectAll.textContent = allSelected ? '取消全选' : '全选'
+  }
+
+  function passesSizeFilter(it) {
+    if (!toggleHideSmall.checked) return true
+    if (it.mediaKind === 'video') return true
+    if (it.width > 0 && it.height > 0 && it.width < minSizeFilter && it.height < minSizeFilter) {
+      return false
+    }
+    return true
+  }
+
   // Listen to live batch progress pushed from background Service Worker
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'PV_BATCH_PROGRESS' && importing) {
-      importProgressText = `${msg.done}/${msg.total}`
-      setStatus(`正在导入 ${msg.done} / ${msg.total}（成功 ${msg.imported + msg.duplicates}）...`)
+    if (msg && msg.type === 'PV_BATCH_PROGRESS') {
+      if (msg.running) {
+        importing = true
+        importProgressText = `${msg.done}/${msg.total}`
+        setStatus(`正在导入 ${msg.done} / ${msg.total}（成功 ${msg.imported + msg.duplicates}）...`)
+      } else if (importing) {
+        importing = false
+        importProgressText = ''
+        if (Array.isArray(msg.failed) && msg.failed.length > 0) {
+          failedMap = new Map(msg.failed.map((f) => [f.url, f.error || '导入失败']))
+        }
+      }
       updateImportButton()
+      syncRetryAndCancelButtons()
     }
   })
 
@@ -70,16 +106,21 @@
 
     const ping = await sendMsg({ type: 'PV_PING' })
     isOnline = Boolean(ping && ping.ok)
-    if (isOnline) {
-      connBadge.className = 'conn-badge online'
-      connText.textContent = `已连接 v${ping.version || ''}`
-    } else {
+    if (!isOnline) {
       connBadge.className = 'conn-badge offline'
       connText.textContent = '未连接（请先启动棱镜匣）'
+      selectGroup.innerHTML = '<option value="">默认位置（未分类 / 默认导入目录）</option>'
+      updateImportButton()
+      return
     }
 
-    const groupsRes = await sendMsg({ type: 'PV_GET_GROUPS' })
-    const settings = await sendMsg({ type: 'PV_GET_SETTINGS' })
+    connBadge.className = 'conn-badge online'
+    connText.textContent = `已连接 v${ping.version || ''}`
+
+    const [groupsRes, settings] = await Promise.all([
+      sendMsg({ type: 'PV_GET_GROUPS' }),
+      sendMsg({ type: 'PV_GET_SETTINGS' })
+    ])
 
     const prevValue =
       settings && settings.selectedGroupId != null
@@ -103,21 +144,14 @@
   }
 
   function computeFilteredItems() {
-    const hideSmall = toggleHideSmall.checked
     return allItems.filter((it) => {
       if (activeFilter !== 'all' && it.mediaKind !== activeFilter) return false
-      if (hideSmall && it.mediaKind !== 'video' && it.width > 0 && it.height > 0 && it.width < 120 && it.height < 120) {
-        return false
-      }
-      return true
+      return passesSizeFilter(it)
     })
   }
 
   function updateCounts() {
-    const hideSmall = toggleHideSmall.checked
-    const visibleAll = allItems.filter(
-      (it) => !(hideSmall && it.mediaKind !== 'video' && it.width > 0 && it.height > 0 && it.width < 120 && it.height < 120)
-    )
+    const visibleAll = allItems.filter((it) => passesSizeFilter(it))
     document.getElementById('cnt-all').textContent = String(visibleAll.length)
     document.getElementById('cnt-image').textContent = String(visibleAll.filter((i) => i.mediaKind === 'image').length)
     document.getElementById('cnt-gif').textContent = String(visibleAll.filter((i) => i.mediaKind === 'gif').length)
@@ -134,16 +168,42 @@
       : `导入已选 (${count})`
   }
 
-  function buildCardElement(item) {
+  function applyCardFailedHighlights() {
+    mediaGrid.querySelectorAll('.media-card[data-idx]').forEach((cardEl) => {
+      const idx = Number(cardEl.getAttribute('data-idx'))
+      const it = filteredItems[idx]
+      if (!it) return
+      const errText = failedMap.get(it.url)
+      cardEl.classList.toggle('failed', Boolean(errText))
+      const badges = cardEl.querySelector('.card-badges')
+      const existingErrBadge = badges?.querySelector('.badge.error')
+      if (errText) {
+        cardEl.title = `导入失败：${errText}`
+        if (badges && !existingErrBadge) {
+          const eb = document.createElement('span')
+          eb.className = 'badge error'
+          eb.textContent = '失败'
+          badges.appendChild(eb)
+        }
+      } else if (existingErrBadge) {
+        existingErrBadge.remove()
+      }
+    })
+  }
+
+  function buildCardElement(item, filteredIdx) {
     const card = document.createElement('div')
     const isSelected = selectedUrls.has(item.url)
-    card.className = `media-card${isSelected ? ' selected' : ''}`
-    card.setAttribute('data-url', item.url)
-    card.title = item.isDash
-      ? `${item.qualityLabel || 'DASH 视频'} · 音画无损合并`
-      : item.url.startsWith('data:')
-        ? `${item.siteTag || 'Canvas'} (${item.width}×${item.height})`
-        : item.url
+    const failError = failedMap.get(item.url)
+    card.className = `media-card${isSelected ? ' selected' : ''}${failError ? ' failed' : ''}`
+    card.setAttribute('data-idx', String(filteredIdx))
+    card.title = failError
+      ? `导入失败：${failError}`
+      : item.isDash
+        ? `${item.qualityLabel || 'DASH 视频'} · 音画无损合并`
+        : item.isCanvas || item.url.startsWith('data:')
+          ? `${item.siteTag || 'Canvas'} (${item.width}×${item.height})`
+          : item.url
 
     if (item.mediaKind === 'video') {
       const ph = document.createElement('div')
@@ -200,6 +260,12 @@
       b.textContent = 'HD'
       badges.appendChild(b)
     }
+    if (failError) {
+      const b = document.createElement('span')
+      b.className = 'badge error'
+      b.textContent = '失败'
+      badges.appendChild(b)
+    }
     card.appendChild(badges)
 
     const meta = document.createElement('div')
@@ -224,6 +290,8 @@
         type: 'PV_IMPORT_SINGLE',
         payload: {
           url: item.url,
+          rawUrl: item.rawUrl,
+          fallbackUrls: item.fallbackUrls,
           audioUrl: item.audioUrl,
           isDash: Boolean(item.isDash),
           mediaKind: item.mediaKind,
@@ -235,12 +303,19 @@
         }
       })
       if (res && res.ok) {
+        failedMap.delete(item.url)
+        card.classList.remove('failed')
+        card.querySelector('.badge.error')?.remove()
         saveBtn.textContent = '已存'
         setStatus(res.duplicate ? '素材已存在，已同步归组' : `已保存：${res.fileName || '网页素材'}`, 'success')
+        syncRetryAndCancelButtons()
       } else {
+        failedMap.set(item.url, res?.error || '保存失败')
+        card.classList.add('failed')
         saveBtn.textContent = '重试'
         saveBtn.disabled = false
         setStatus(res?.error || '保存失败', 'error')
+        syncRetryAndCancelButtons()
       }
     })
     meta.appendChild(saveBtn)
@@ -256,6 +331,7 @@
         card.classList.add('selected')
         check.textContent = '✓'
       }
+      syncSelectAllLabel()
       updateImportButton()
     })
 
@@ -267,7 +343,7 @@
     const nextEnd = Math.min(filteredItems.length, renderedCount + PAGE_BATCH)
     const frag = document.createDocumentFragment()
     for (let i = renderedCount; i < nextEnd; i++) {
-      frag.appendChild(buildCardElement(filteredItems[i]))
+      frag.appendChild(buildCardElement(filteredItems[i], i))
     }
     mediaGrid.appendChild(frag)
     renderedCount = nextEnd
@@ -288,11 +364,13 @@
           ? '当前页面未嗅探到可采集的图片或视频（也可使用上方「可见区/框选截图」）。'
           : '当前筛选条件下暂无匹配素材，可尝试取消「隐藏小图」或切换分类。'
       mediaGrid.appendChild(empty)
+      syncSelectAllLabel()
       updateImportButton()
       return
     }
 
     appendNextBatch()
+    syncSelectAllLabel()
     updateImportButton()
   }
 
@@ -307,6 +385,8 @@
   async function scanCurrentTab() {
     mediaGrid.innerHTML = '<div class="empty-state">正在嗅探当前页面的图片、GIF 与视频...</div>'
     selectedUrls.clear()
+    failedMap.clear()
+    syncRetryAndCancelButtons()
     updateImportButton()
 
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true })
@@ -406,11 +486,13 @@
     } else {
       for (const it of filteredItems) selectedUrls.add(it.url)
     }
-    btnSelectAll.textContent = allSelected ? '全选' : '取消全选'
+    syncSelectAllLabel()
     // Update already-rendered DOM cards in-place (instant without re-fetching thumbnails!)
-    mediaGrid.querySelectorAll('.media-card[data-url]').forEach((cardEl) => {
-      const url = cardEl.getAttribute('data-url')
-      const sel = selectedUrls.has(url)
+    mediaGrid.querySelectorAll('.media-card[data-idx]').forEach((cardEl) => {
+      const idx = Number(cardEl.getAttribute('data-idx'))
+      const it = filteredItems[idx]
+      if (!it) return
+      const sel = selectedUrls.has(it.url)
       cardEl.classList.toggle('selected', sel)
       const chk = cardEl.querySelector('.card-check')
       if (chk) chk.textContent = sel ? '✓' : ''
@@ -418,19 +500,26 @@
     updateImportButton()
   })
 
-  btnImport.addEventListener('click', async () => {
-    if (importing || !isOnline || selectedUrls.size === 0) return
-    const chosen = allItems.filter((it) => selectedUrls.has(it.url))
-    if (chosen.length === 0) return
+  async function runBatchImportForItems(chosen) {
+    if (importing || !isOnline || chosen.length === 0) return
 
     importing = true
     importProgressText = `0/${chosen.length}`
     updateImportButton()
+    syncRetryAndCancelButtons()
     setStatus(`正在批量导入 0 / ${chosen.length}...`)
 
     const res = await sendMsg({
       type: 'PV_IMPORT_BATCH',
-      items: chosen,
+      items: chosen.map((it) => ({
+        url: it.url,
+        rawUrl: it.rawUrl,
+        fallbackUrls: it.fallbackUrls,
+        audioUrl: it.audioUrl,
+        isDash: Boolean(it.isDash),
+        mediaKind: it.mediaKind,
+        fileName: it.fileName
+      })),
       groupId: getSelectedGroupId(),
       pageTitle: currentPageTitle,
       sourceUrl: currentPageUrl,
@@ -439,33 +528,88 @@
 
     importing = false
     importProgressText = ''
-    if (res && res.ok) {
+
+    const failedList = Array.isArray(res?.failed) ? res.failed : []
+    failedMap = new Map(failedList.map((f) => [f.url, f.error || '导入失败']))
+
+    if (res && (res.ok || res.cancelled)) {
       const parts = []
       if (res.imported > 0) parts.push(`新增 ${res.imported} 项`)
       if (res.duplicates > 0) parts.push(`去重同步 ${res.duplicates} 项`)
-      if (res.failed && res.failed.length > 0) parts.push(`失败 ${res.failed.length} 项`)
-      setStatus(`采集完成：${parts.join('，')}`, res.failed?.length ? '' : 'success')
-      selectedUrls.clear()
-      mediaGrid.querySelectorAll('.media-card.selected').forEach((c) => {
-        c.classList.remove('selected')
-        const chk = c.querySelector('.card-check')
-        if (chk) chk.textContent = ''
-      })
-      updateImportButton()
+      if (failedList.length > 0) parts.push(`失败 ${failedList.length} 项（已保留勾选）`)
+      const prefix = res.cancelled ? '已取消：' : '采集完成：'
+      setStatus(`${prefix}${parts.join('，') || '无新增项'}`, failedList.length > 0 ? 'error' : 'success')
     } else {
-      setStatus(res?.failed?.[0]?.error || res?.error || '批量导入失败', 'error')
-      updateImportButton()
+      setStatus(failedList[0]?.error || res?.error || '批量导入失败', 'error')
     }
+
+    // Keep only failed items selected for instant review & one-click retry
+    selectedUrls = new Set(failedList.map((f) => f.url))
+    mediaGrid.querySelectorAll('.media-card[data-idx]').forEach((c) => {
+      const idx = Number(c.getAttribute('data-idx'))
+      const it = filteredItems[idx]
+      if (!it) return
+      const sel = selectedUrls.has(it.url)
+      c.classList.toggle('selected', sel)
+      const chk = c.querySelector('.card-check')
+      if (chk) chk.textContent = sel ? '✓' : ''
+    })
+    applyCardFailedHighlights()
+    syncSelectAllLabel()
+    syncRetryAndCancelButtons()
+    updateImportButton()
+  }
+
+  btnImport.addEventListener('click', () => {
+    const chosen = allItems.filter((it) => selectedUrls.has(it.url))
+    runBatchImportForItems(chosen)
+  })
+
+  btnRetryFailed.addEventListener('click', () => {
+    const retryItems = allItems.filter((it) => failedMap.has(it.url))
+    if (retryItems.length > 0) {
+      selectedUrls = new Set(retryItems.map((it) => it.url))
+      runBatchImportForItems(retryItems)
+    }
+  })
+
+  btnCancelImport.addEventListener('click', async () => {
+    btnCancelImport.disabled = true
+    await sendMsg({ type: 'PV_CANCEL_BATCH' })
+    setStatus('正在取消剩余导入任务...')
+    btnCancelImport.disabled = false
   })
 
   // ===================== Init =====================
 
   ;(async () => {
-    const settings = await sendMsg({ type: 'PV_GET_SETTINGS' })
+    const [settings, batchState] = await Promise.all([
+      sendMsg({ type: 'PV_GET_SETTINGS' }),
+      sendMsg({ type: 'PV_GET_BATCH_STATE' })
+    ])
     if (settings) {
       inputPort.value = String(settings.port || 39876)
       toggleDragDock.checked = settings.dragDockEnabled !== false
+      const parsedMin = Number(settings.minSizeFilter)
+      if (Number.isFinite(parsedMin) && parsedMin > 0) {
+        minSizeFilter = Math.round(parsedMin)
+      }
+      if (hideSmallLabel) {
+        hideSmallLabel.title = `自动过滤掉宽和高都小于 ${minSizeFilter}px 的小图标或按钮`
+      }
     }
+    if (batchState && batchState.running) {
+      importing = true
+      importProgressText = `${batchState.done}/${batchState.total}`
+      setStatus(`正在导入 ${batchState.done} / ${batchState.total}（成功 ${(batchState.imported || 0) + (batchState.duplicates || 0)}）...`)
+    } else if (batchState && Array.isArray(batchState.failed) && batchState.failed.length > 0) {
+      failedMap = new Map(batchState.failed.map((f) => [f.url, f.error || '导入失败']))
+    }
+    syncRetryAndCancelButtons()
     await Promise.all([refreshConnectionAndGroups(), scanCurrentTab()])
+    if (failedMap.size > 0) {
+      applyCardFailedHighlights()
+      syncRetryAndCancelButtons()
+    }
   })()
 })()

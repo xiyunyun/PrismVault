@@ -12,6 +12,18 @@ export const QuickSearchApp: React.FC = () => {
   const [refreshTick, setRefreshTick] = useState(0)
   const [toast, setToast] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const searchSeqRef = useRef(0)
+  const prevQueryRef = useRef(query)
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([])
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     // Sync theme & typography and keep transparent window background clean
@@ -46,7 +58,10 @@ export const QuickSearchApp: React.FC = () => {
   }, [])
 
   useEffect(() => {
+    const queryChanged = prevQueryRef.current !== query
+    prevQueryRef.current = query
     const timer = setTimeout(async () => {
+      const seq = ++searchSeqRef.current
       try {
         const res = await window.api.assets.query({
           smartView: 'all',
@@ -59,18 +74,31 @@ export const QuickSearchApp: React.FC = () => {
           limit: 16,
           offset: 0
         })
+        if (seq !== searchSeqRef.current) return
         setResults(res.items)
-        setActiveIdx((prev) => Math.min(prev, Math.max(0, res.items.length - 1)))
+        setActiveIdx((prev) =>
+          queryChanged ? 0 : Math.min(prev, Math.max(0, res.items.length - 1))
+        )
       } catch {
+        if (seq !== searchSeqRef.current) return
         setResults([])
       }
     }, 80)
     return () => clearTimeout(timer)
   }, [query, refreshTick])
 
+  useEffect(() => {
+    if (results.length === 0) return
+    itemRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' })
+  }, [activeIdx, results.length])
+
   const flashToast = (msg: string) => {
     setToast(msg)
-    setTimeout(() => setToast(null), 1500)
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null
+      setToast(null)
+    }, 1500)
   }
 
   const handleCopyAsset = async (asset: Asset) => {
@@ -78,7 +106,11 @@ export const QuickSearchApp: React.FC = () => {
     const res = await window.api.system.copyFilesToClipboard([asset.filePath], mode)
     if (res.ok) {
       flashToast(`已复制「${asset.fileName}」`)
-      setTimeout(() => window.api.quickSearch.hide(), 260)
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current)
+      hideTimerRef.current = setTimeout(() => {
+        hideTimerRef.current = null
+        window.api.quickSearch.hide()
+      }, 260)
     }
   }
 
@@ -154,6 +186,9 @@ export const QuickSearchApp: React.FC = () => {
               return (
                 <div
                   key={item.id}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el
+                  }}
                   draggable
                   onDragStart={(e) => {
                     e.preventDefault()

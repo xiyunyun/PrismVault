@@ -1,6 +1,5 @@
 import fs from 'fs/promises'
 import sharp from 'sharp'
-import { parseFile as parseAudioFile } from 'music-metadata'
 import { decodeTextBuffer, isCadExt, isPsdExt, isReadableTextExt, type MediaType } from '@shared/mediaTypes'
 import type { AssetExtraMeta } from '@shared/types'
 import { probeVideo } from './ffmpeg'
@@ -81,6 +80,7 @@ export async function extractAssetMetadata(
 
   if (mediaType === 'audio') {
     try {
+      const { parseFile: parseAudioFile } = await import('music-metadata')
       const meta = await parseAudioFile(filePath, { duration: true, skipCovers: true })
       const duration = meta.format.duration ?? null
       return {

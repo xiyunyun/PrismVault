@@ -196,25 +196,41 @@ export async function extractDwgEmbeddedPreviewFast(filePath: string): Promise<B
     const stat = await fsp.stat(filePath)
     if (!stat.isFile() || stat.size < 64) return null
 
-    // Read header + preview region (or full file up to 48MB; preview section is usually near start or end)
-    const buf = stat.size <= 48 * 1024 * 1024 ? await fsp.readFile(filePath) : await readHeadAndTail(filePath, stat.size)
-    return extractPreviewFromDwgBuffer(buf)
+    if (stat.size <= 4 * 1024 * 1024) {
+      const buf = await fsp.readFile(filePath)
+      return extractPreviewFromDwgBuffer(buf)
+    }
+
+    // Fast probe: read 2MB head then 2MB tail before falling back to a full read
+    const probed = await readHeadAndTail(filePath, stat.size, 2 * 1024 * 1024)
+    if (probed) return probed
+
+    if (stat.size <= 48 * 1024 * 1024) {
+      const fullBuf = await fsp.readFile(filePath)
+      return extractPreviewFromDwgBuffer(fullBuf)
+    }
+    return null
   } catch {
     return null
   }
 }
 
-async function readHeadAndTail(filePath: string, totalSize: number): Promise<Buffer> {
-  const chunk = 4 * 1024 * 1024
+async function readHeadAndTail(filePath: string, totalSize: number, chunk: number): Promise<Buffer | null> {
   const handle = await fsp.open(filePath, 'r')
   try {
-    const head = Buffer.alloc(Math.min(chunk, totalSize))
-    await handle.read(head, 0, head.length, 0)
-    if (head.indexOf(DWG_PREVIEW_SENTINEL) >= 0) return head
-    const tailSize = Math.min(chunk, totalSize)
-    const tail = Buffer.alloc(tailSize)
-    await handle.read(tail, 0, tailSize, totalSize - tailSize)
-    return tail
+    const headLen = Math.min(chunk, totalSize)
+    const head = Buffer.alloc(headLen)
+    await handle.read(head, 0, headLen, 0)
+    const headHit = await extractPreviewFromDwgBuffer(head)
+    if (headHit) return headHit
+
+    if (totalSize > chunk) {
+      const tailLen = Math.min(chunk, totalSize)
+      const tail = Buffer.alloc(tailLen)
+      await handle.read(tail, 0, tailLen, totalSize - tailLen)
+      return extractPreviewFromDwgBuffer(tail)
+    }
+    return null
   } finally {
     await handle.close().catch(() => undefined)
   }

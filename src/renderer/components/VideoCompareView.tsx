@@ -55,10 +55,109 @@ function formatClock(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`
 }
 
+interface CompareVideoProps {
+  assetId: number
+  src: string
+  preload: 'metadata' | 'auto'
+  controls?: boolean
+  className: string
+  style: React.CSSProperties
+  registerRef: (id: number, el: HTMLVideoElement | null) => void
+  onDuration: (id: number, dur: number) => void
+}
+
+const CompareVideo: React.FC<CompareVideoProps> = React.memo(
+  ({ assetId, src, preload, controls, className, style, registerRef, onDuration }) => {
+    const localRef = useRef<HTMLVideoElement | null>(null)
+
+    useEffect(() => {
+      const el = localRef.current
+      registerRef(assetId, el)
+      return () => {
+        if (el) {
+          try {
+            el.pause()
+            el.removeAttribute('src')
+            el.load()
+          } catch {
+            // ignore
+          }
+        }
+        registerRef(assetId, null)
+      }
+    }, [assetId, src, registerRef])
+
+    return (
+      <video
+        ref={localRef}
+        src={src}
+        playsInline
+        preload={preload}
+        controls={controls}
+        onLoadedMetadata={(e) => {
+          const dur = e.currentTarget.duration
+          if (Number.isFinite(dur) && dur > 0) {
+            onDuration(assetId, dur)
+          }
+        }}
+        className={className}
+        style={style}
+      />
+    )
+  }
+)
+
+CompareVideo.displayName = 'CompareVideo'
+
+interface SyncScrubberBarProps {
+  maxDuration: number
+  timeListenersRef: React.MutableRefObject<Set<(t: number) => void>>
+  initialTimeRef: React.MutableRefObject<number>
+  onSeek: (targetSec: number) => void
+}
+
+const SyncScrubberBar: React.FC<SyncScrubberBarProps> = React.memo(
+  ({ maxDuration, timeListenersRef, initialTimeRef, onSeek }) => {
+    const [displayTime, setDisplayTime] = useState(() => initialTimeRef.current)
+
+    useEffect(() => {
+      setDisplayTime(initialTimeRef.current)
+      const listener = (t: number) => setDisplayTime(t)
+      const set = timeListenersRef.current
+      set.add(listener)
+      return () => {
+        set.delete(listener)
+      }
+    }, [timeListenersRef, initialTimeRef])
+
+    return (
+      <div className="flex-1 flex items-center gap-2.5 min-w-0">
+        <span className="text-xs font-mono tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
+          {formatClock(displayTime)}
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={Math.max(0.1, maxDuration)}
+          step={0.01}
+          value={Math.min(displayTime, Math.max(0.1, maxDuration))}
+          onChange={(e) => onSeek(Number(e.target.value))}
+          className="flex-1 accent-[var(--accent-solid)] cursor-pointer"
+        />
+        <span className="text-xs font-mono tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
+          {formatClock(maxDuration)}
+        </span>
+      </div>
+    )
+  }
+)
+
+SyncScrubberBar.displayName = 'SyncScrubberBar'
+
 export const VideoCompareView: React.FC = () => {
-  const { assets, compareAssetIds, reorderCompareAssets, closeCompare, toggleFavorite } = useLibraryStore(
+  const { assetById, compareAssetIds, reorderCompareAssets, closeCompare, toggleFavorite } = useLibraryStore(
     useShallow((s) => ({
-      assets: s.assets,
+      assetById: s.assetById,
       compareAssetIds: s.compareAssetIds,
       reorderCompareAssets: s.reorderCompareAssets,
       closeCompare: s.closeCompare,
@@ -67,11 +166,10 @@ export const VideoCompareView: React.FC = () => {
   )
 
   const items = useMemo(() => {
-    const byId = new Map(assets.map((a) => [a.id, a]))
     return compareAssetIds
-      .map((id) => byId.get(id))
+      .map((id) => assetById.get(id))
       .filter((a): a is NonNullable<typeof a> => Boolean(a && a.mediaType === 'video'))
-  }, [assets, compareAssetIds])
+  }, [assetById, compareAssetIds])
 
   const [mode, setMode] = useState<'side-by-side' | 'curtain'>('side-by-side')
   const [layout, setLayout] = useState<CompareLayoutMode>(() => (items.length >= 4 ? 'grid' : 'horizontal'))
@@ -82,7 +180,6 @@ export const VideoCompareView: React.FC = () => {
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackRate, setPlaybackRate] = useState<number>(1)
   const [loop, setLoop] = useState(true)
-  const [currentTime, setCurrentTime] = useState(0)
   const [durations, setDurations] = useState<Record<number, number>>({})
   const [unmutedId, setUnmutedId] = useState<number | null>(() => items[0]?.id ?? null)
 
@@ -97,6 +194,19 @@ export const VideoCompareView: React.FC = () => {
   const [dragOverAssetId, setDragOverAssetId] = useState<number | null>(null)
 
   const videoRefs = useRef<Record<number, HTMLVideoElement | null>>({})
+  const currentTimeRef = useRef(0)
+  const timeListenersRef = useRef<Set<(t: number) => void>>(new Set())
+  const emitCurrentTime = useCallback((t: number) => {
+    currentTimeRef.current = t
+    for (const fn of timeListenersRef.current) fn(t)
+  }, [])
+  const registerVideoRef = useCallback((id: number, el: HTMLVideoElement | null) => {
+    if (el) videoRefs.current[id] = el
+    else delete videoRefs.current[id]
+  }, [])
+  const handleVideoDuration = useCallback((id: number, dur: number) => {
+    setDurations((prev) => (prev[id] === dur ? prev : { ...prev, [id]: dur }))
+  }, [])
   const draggingPanRef = useRef<{
     itemId: number | null
     startX: number
@@ -192,7 +302,7 @@ export const VideoCompareView: React.FC = () => {
   const seekAllToMasterTime = useCallback(
     (targetSec: number) => {
       const clamped = Math.max(0, maxDuration > 0 ? Math.min(targetSec, maxDuration) : targetSec)
-      setCurrentTime(clamped)
+      emitCurrentTime(clamped)
       const ratio = maxDuration > 0 ? clamped / maxDuration : 0
 
       for (const it of items) {
@@ -208,7 +318,7 @@ export const VideoCompareView: React.FC = () => {
         }
       }
     },
-    [items, maxDuration, durations, alignMode]
+    [items, maxDuration, durations, alignMode, emitCurrentTime]
   )
 
   const toggleSyncPlayPause = useCallback(() => {
@@ -220,10 +330,11 @@ export const VideoCompareView: React.FC = () => {
       setIsPlaying(false)
     } else {
       // If at end, restart from 0
-      if (maxDuration > 0 && currentTime >= maxDuration - 0.08) {
+      const cur = currentTimeRef.current
+      if (maxDuration > 0 && cur >= maxDuration - 0.08) {
         seekAllToMasterTime(0)
       }
-      const startTime = maxDuration > 0 && currentTime >= maxDuration - 0.08 ? 0 : currentTime
+      const startTime = maxDuration > 0 && cur >= maxDuration - 0.08 ? 0 : cur
       const ratio = maxDuration > 0 ? startTime / maxDuration : 0
       for (const it of items) {
         const vid = videoRefs.current[it.id]
@@ -236,7 +347,7 @@ export const VideoCompareView: React.FC = () => {
       }
       setIsPlaying(true)
     }
-  }, [syncControlActive, isPlaying, items, maxDuration, currentTime, seekAllToMasterTime, alignMode])
+  }, [syncControlActive, isPlaying, items, maxDuration, seekAllToMasterTime, alignMode])
 
   const stepFrame = useCallback(
     (dir: -1 | 1) => {
@@ -247,9 +358,9 @@ export const VideoCompareView: React.FC = () => {
       setIsPlaying(false)
       const fps = items[0]?.extraMeta?.fps && items[0].extraMeta.fps > 0 ? items[0].extraMeta.fps : 30
       const step = 1 / fps
-      seekAllToMasterTime(currentTime + dir * step)
+      seekAllToMasterTime(currentTimeRef.current + dir * step)
     },
-    [syncControlActive, items, currentTime, seekAllToMasterTime]
+    [syncControlActive, items, seekAllToMasterTime]
   )
 
   // Periodic drift correction & progress tracking when syncControlActive is ON
@@ -260,7 +371,7 @@ export const VideoCompareView: React.FC = () => {
       const mVid = masterId != null ? videoRefs.current[masterId] : null
       if (!mVid) return
       const mTime = mVid.currentTime || 0
-      setCurrentTime(mTime)
+      emitCurrentTime(mTime)
 
       if (isPlaying) {
         const mDur = Number.isFinite(mVid.duration) && mVid.duration > 0 ? mVid.duration : maxDuration
@@ -299,11 +410,11 @@ export const VideoCompareView: React.FC = () => {
       }
     }, 400)
 
-    // Higher-frequency smooth scrubber UI updates while playing
+    // Higher-frequency smooth scrubber UI updates while playing (isolated in SyncScrubberBar via listener ref)
     const uiTimer = isPlaying
       ? window.setInterval(() => {
           const mVid = masterId != null ? videoRefs.current[masterId] : null
-          if (mVid) setCurrentTime(mVid.currentTime || 0)
+          if (mVid) emitCurrentTime(mVid.currentTime || 0)
         }, 100)
       : null
 
@@ -311,7 +422,7 @@ export const VideoCompareView: React.FC = () => {
       window.clearInterval(timer)
       if (uiTimer != null) window.clearInterval(uiTimer)
     }
-  }, [syncControlActive, items, masterId, isPlaying, loop, maxDuration, durations, alignMode, seekAllToMasterTime])
+  }, [syncControlActive, items, masterId, isPlaying, loop, maxDuration, durations, alignMode, seekAllToMasterTime, emitCurrentTime])
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -412,6 +523,12 @@ export const VideoCompareView: React.FC = () => {
     rootEl.addEventListener('wheel', onWheel, { passive: false })
     return () => rootEl.removeEventListener('wheel', onWheel)
   }, [syncModeActive, activeItemId, items, mode, scale])
+
+  useEffect(() => {
+    if (compareAssetIds.length > 0 && items.length < 2) {
+      closeCompare()
+    }
+  }, [compareAssetIds.length, items.length, closeCompare])
 
   if (items.length < 2) return null
 
@@ -800,19 +917,12 @@ export const VideoCompareView: React.FC = () => {
             style={{ cursor: scale > 1.01 ? 'grab' : 'default' }}
           >
             {/* Right / Base Video (B) */}
-            <video
-              ref={(el) => {
-                videoRefs.current[items[1].id] = el
-              }}
+            <CompareVideo
+              assetId={items[1].id}
               src={getFileMediaUrl(items[1].id)}
-              playsInline
-              preload="auto"
-              onLoadedMetadata={(e) => {
-                const dur = e.currentTarget.duration
-                if (Number.isFinite(dur) && dur > 0) {
-                  setDurations((prev) => ({ ...prev, [items[1].id]: dur }))
-                }
-              }}
+              preload={items.length > 4 ? 'metadata' : 'auto'}
+              registerRef={registerVideoRef}
+              onDuration={handleVideoDuration}
               className="max-w-[92%] max-h-[90%] object-contain pointer-events-none"
               style={{
                 transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`
@@ -829,19 +939,12 @@ export const VideoCompareView: React.FC = () => {
                     : `inset(0 ${100 - curtainPct}% 0 0)`
               }}
             >
-              <video
-                ref={(el) => {
-                  videoRefs.current[items[0].id] = el
-                }}
+              <CompareVideo
+                assetId={items[0].id}
                 src={getFileMediaUrl(items[0].id)}
-                playsInline
-                preload="auto"
-                onLoadedMetadata={(e) => {
-                  const dur = e.currentTarget.duration
-                  if (Number.isFinite(dur) && dur > 0) {
-                    setDurations((prev) => ({ ...prev, [items[0].id]: dur }))
-                  }
-                }}
+                preload={items.length > 4 ? 'metadata' : 'auto'}
+                registerRef={registerVideoRef}
+                onDuration={handleVideoDuration}
                 className="max-w-[92%] max-h-[90%] object-contain"
                 style={{
                   transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`
@@ -977,20 +1080,13 @@ export const VideoCompareView: React.FC = () => {
                   }}
                 >
                   <div className="flex-1 min-h-0 relative overflow-hidden flex items-center justify-center p-2">
-                    <video
-                      ref={(el) => {
-                        videoRefs.current[item.id] = el
-                      }}
+                    <CompareVideo
+                      assetId={item.id}
                       src={getFileMediaUrl(item.id)}
-                      playsInline
-                      preload="auto"
+                      preload={items.length > 4 ? 'metadata' : 'auto'}
                       controls={!syncPlayback}
-                      onLoadedMetadata={(e) => {
-                        const dur = e.currentTarget.duration
-                        if (Number.isFinite(dur) && dur > 0) {
-                          setDurations((prev) => ({ ...prev, [item.id]: dur }))
-                        }
-                      }}
+                      registerRef={registerVideoRef}
+                      onDuration={handleVideoDuration}
                       className={`max-w-full max-h-full object-contain ${syncPlayback ? 'pointer-events-none' : ''}`}
                       style={{
                         transform: `translate3d(${cellView.panX}px, ${cellView.panY}px, 0) scale(${cellView.scale})`
@@ -1120,23 +1216,12 @@ export const VideoCompareView: React.FC = () => {
           </div>
 
           {/* Scrubber */}
-          <div className="flex-1 flex items-center gap-2.5 min-w-0">
-            <span className="text-xs font-mono tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
-              {formatClock(currentTime)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(0.1, maxDuration)}
-              step={0.01}
-              value={Math.min(currentTime, Math.max(0.1, maxDuration))}
-              onChange={(e) => seekAllToMasterTime(Number(e.target.value))}
-              className="flex-1 accent-[var(--accent-solid)] cursor-pointer"
-            />
-            <span className="text-xs font-mono tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
-              {formatClock(maxDuration)}
-            </span>
-          </div>
+          <SyncScrubberBar
+            maxDuration={maxDuration}
+            timeListenersRef={timeListenersRef}
+            initialTimeRef={currentTimeRef}
+            onSeek={seekAllToMasterTime}
+          />
 
           {/* Alignment mode when durations differ */}
           {hasVaryingDurations && (

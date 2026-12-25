@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -44,6 +44,7 @@ import {
 } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { FONT_PRESETS, FONT_SIZE_PRESETS } from '../utils/fonts'
+import { SAFE_MARKDOWN_COMPONENTS } from '../utils/markdown'
 import { flattenGroupTree, getCustomBgMediaUrl } from '../utils/mediaUrl'
 import { formatDateTime, formatFileSize } from '@shared/mediaTypes'
 import { AppLogo } from './AppLogo'
@@ -86,6 +87,8 @@ export const SettingsModal: React.FC = () => {
     closeSettings,
     settings,
     updateSettings,
+    updateAppearanceLocal,
+    setSettingsBusy,
     sources,
     groups,
     appInfo,
@@ -103,6 +106,8 @@ export const SettingsModal: React.FC = () => {
       closeSettings: s.closeSettings,
       settings: s.settings,
       updateSettings: s.updateSettings,
+      updateAppearanceLocal: s.updateAppearanceLocal,
+      setSettingsBusy: s.setSettingsBusy,
       sources: s.sources,
       groups: s.groups,
       appInfo: s.appInfo,
@@ -152,6 +157,58 @@ export const SettingsModal: React.FC = () => {
     deleteOriginals: boolean
   } | null>(null)
   const [eagleProgress, setEagleProgress] = useState<EagleMigrationProgress | null>(null)
+  const pendingAppearanceRef = useRef<Partial<Pick<typeof settings, 'customBgOpacity' | 'customBgBlur' | 'fontSize'>>>({})
+  const appearanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const flushPendingAppearance = () => {
+    if (appearanceTimerRef.current) {
+      clearTimeout(appearanceTimerRef.current)
+      appearanceTimerRef.current = null
+    }
+    const patch = pendingAppearanceRef.current
+    if (Object.keys(patch).length === 0) return
+    pendingAppearanceRef.current = {}
+    updateSettings(patch).catch(() => undefined)
+  }
+
+  const scheduleAppearanceSave = (
+    patch: Partial<Pick<typeof settings, 'customBgOpacity' | 'customBgBlur' | 'fontSize'>>
+  ) => {
+    updateAppearanceLocal(patch)
+    pendingAppearanceRef.current = { ...pendingAppearanceRef.current, ...patch }
+    if (appearanceTimerRef.current) clearTimeout(appearanceTimerRef.current)
+    appearanceTimerRef.current = setTimeout(() => {
+      appearanceTimerRef.current = null
+      const pending = pendingAppearanceRef.current
+      if (Object.keys(pending).length === 0) return
+      pendingAppearanceRef.current = {}
+      updateSettings(pending).catch(() => undefined)
+    }, 180)
+  }
+
+  const isBusy = Boolean(eagleProgress?.running || movingCache || movingClipboard)
+
+  useEffect(() => {
+    setSettingsBusy(isBusy)
+    return () => {
+      setSettingsBusy(false)
+    }
+  }, [isBusy, setSettingsBusy])
+
+  useEffect(() => {
+    return () => {
+      flushPendingAppearance()
+    }
+  }, [])
+
+  const handleAttemptClose = () => {
+    if (isBusy) {
+      showToast('正在执行迁移任务，请等待完成后再关闭', 'info')
+      return
+    }
+    flushPendingAppearance()
+    closeSettings()
+  }
 
   useEffect(() => {
     const unsub = window.api.events.onEagleProgress((p) => {
@@ -172,18 +229,18 @@ export const SettingsModal: React.FC = () => {
   }, [settingsOpen, settingsInitialTab])
 
   const loadSystemStats = async () => {
-    const [cs, cbStats, ff, qsStatus, wcStatus] = await Promise.all([
+    const [cs, cbStats, ff, qsStatus, wcStatus] = await Promise.allSettled([
       window.api.settings.getCacheStats(),
       window.api.clipboard.getStats(),
       window.api.system.checkFfmpeg(),
       window.api.quickSearch.getShortcutStatus(),
       window.api.webClipper.getStatus()
     ])
-    setCacheStats(cs)
-    setClipboardStats(cbStats)
-    setFfmpegStatus(ff)
-    setShortcutError(qsStatus.error)
-    setWebClipperStatus(wcStatus)
+    if (cs.status === 'fulfilled') setCacheStats(cs.value)
+    if (cbStats.status === 'fulfilled') setClipboardStats(cbStats.value)
+    if (ff.status === 'fulfilled') setFfmpegStatus(ff.value)
+    if (qsStatus.status === 'fulfilled') setShortcutError(qsStatus.value.error)
+    if (wcStatus.status === 'fulfilled') setWebClipperStatus(wcStatus.value)
   }
 
   const handleStartEagleWizard = async () => {
@@ -298,9 +355,11 @@ export const SettingsModal: React.FC = () => {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
-      onClick={closeSettings}
+      onClick={handleAttemptClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-3xl h-[620px] max-h-[88vh] rounded-xl border shadow-2xl flex overflow-hidden"
         style={{
@@ -374,7 +433,7 @@ export const SettingsModal: React.FC = () => {
             </h3>
             <button
               type="button"
-              onClick={closeSettings}
+              onClick={handleAttemptClose}
               className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -2271,7 +2330,7 @@ export const SettingsModal: React.FC = () => {
                         max={100}
                         step={1}
                         value={settings.customBgOpacity ?? 35}
-                        onChange={(e) => updateSettings({ customBgOpacity: Number(e.target.value) })}
+                        onChange={(e) => scheduleAppearanceSave({ customBgOpacity: Number(e.target.value) })}
                         className="w-full accent-[var(--accent-solid)] cursor-pointer"
                       />
                       <div className="flex justify-between text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
@@ -2296,7 +2355,7 @@ export const SettingsModal: React.FC = () => {
                         max={40}
                         step={1}
                         value={settings.customBgBlur ?? 6}
-                        onChange={(e) => updateSettings({ customBgBlur: Number(e.target.value) })}
+                        onChange={(e) => scheduleAppearanceSave({ customBgBlur: Number(e.target.value) })}
                         className="w-full accent-[var(--accent-solid)] cursor-pointer"
                       />
                       <div className="flex justify-between text-[0.68rem]" style={{ color: 'var(--text-muted)' }}>
@@ -2334,7 +2393,7 @@ export const SettingsModal: React.FC = () => {
                       max={22}
                       step={1}
                       value={settings.fontSize}
-                      onChange={(e) => updateSettings({ fontSize: Number(e.target.value) })}
+                      onChange={(e) => scheduleAppearanceSave({ fontSize: Number(e.target.value) })}
                       className="flex-1 accent-[var(--accent-solid)] cursor-pointer"
                     />
                     <span className="text-xs" style={{ color: 'var(--text-muted)' }}>22px</span>
@@ -2347,7 +2406,10 @@ export const SettingsModal: React.FC = () => {
                         <button
                           key={p.size}
                           type="button"
-                          onClick={() => updateSettings({ fontSize: p.size })}
+                          onClick={() => {
+                            flushPendingAppearance()
+                            updateSettings({ fontSize: p.size })
+                          }}
                           className="h-8 px-3 rounded-md border text-xs cursor-pointer transition-colors"
                           style={{
                             backgroundColor: active ? 'var(--accent-solid)' : 'var(--bg-surface)',
@@ -2709,22 +2771,7 @@ export const SettingsModal: React.FC = () => {
                               borderColor: 'var(--border-subtle)'
                             }}
                           >
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
-                              components={{
-                                a: ({ href, children }) => (
-                                  <a
-                                    href={href}
-                                    onClick={(e) => {
-                                      e.preventDefault()
-                                      if (href) window.api.system.openExternalUrl(href)
-                                    }}
-                                  >
-                                    {children}
-                                  </a>
-                                )
-                              }}
-                            >
+                            <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
                               {updateState.release.notes}
                             </ReactMarkdown>
                           </div>

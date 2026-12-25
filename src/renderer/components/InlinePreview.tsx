@@ -27,6 +27,7 @@ import {
 import { useLibraryStore } from '../store/useLibraryStore'
 import { SAFE_MARKDOWN_COMPONENTS } from '../utils/markdown'
 import { getFileMediaUrl, getThumbMediaUrl } from '../utils/mediaUrl'
+import { detectImageTransparency } from '../utils/imageAlpha'
 import {
   formatDuration,
   formatFileSize,
@@ -50,40 +51,8 @@ const DBLCLICK_ZOOM_SCALE = 2.25
 const EDGE_ZONE_PX = 110
 const EDGE_FADE_DELAY_MS = 2000
 const WHEEL_NAV_THROTTLE_MS = 140
-const ALPHA_CAPABLE_EXTS = new Set(['.png', '.webp', '.psd', '.psb', '.gif', '.avif', '.ico', '.svg', '.tif', '.tiff'])
 
 type AlphaBackdropMode = 'checkerboard' | 'dark' | 'light'
-
-let alphaProbeCanvas: HTMLCanvasElement | null = null
-
-export function detectImageTransparency(img: HTMLImageElement, ext: string): boolean {
-  if (!ALPHA_CAPABLE_EXTS.has(ext.toLowerCase())) return false
-  const nw = img.naturalWidth
-  const nh = img.naturalHeight
-  if (!nw || !nh) return false
-  try {
-    if (!alphaProbeCanvas) {
-      alphaProbeCanvas = document.createElement('canvas')
-    }
-    const maxSample = 96
-    const scale = Math.min(1, maxSample / Math.max(nw, nh))
-    const sw = Math.max(1, Math.round(nw * scale))
-    const sh = Math.max(1, Math.round(nh * scale))
-    alphaProbeCanvas.width = sw
-    alphaProbeCanvas.height = sh
-    const ctx = alphaProbeCanvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) return false
-    ctx.clearRect(0, 0, sw, sh)
-    ctx.drawImage(img, 0, 0, sw, sh)
-    const { data } = ctx.getImageData(0, 0, sw, sh)
-    for (let i = 3; i < data.length; i += 4) {
-      if (data[i] < 254) return true
-    }
-    return false
-  } catch {
-    return false
-  }
-}
 
 interface TransformState {
   scale: number
@@ -134,10 +103,32 @@ const ImageStage: React.FC<{
     rgb: string
   } | null>(null)
 
+  const releaseEyedropperCanvas = useCallback(() => {
+    const c = eyedropperCanvasRef.current
+    if (c) {
+      c.width = 0
+      c.height = 0
+      eyedropperCanvasRef.current = null
+    }
+  }, [])
+
   useEffect(() => {
-    eyedropperCanvasRef.current = null
+    releaseEyedropperCanvas()
     setEyedropperSample(null)
-  }, [asset.id])
+  }, [asset.id, releaseEyedropperCanvas])
+
+  useEffect(() => {
+    if (!eyedropperActive) {
+      releaseEyedropperCanvas()
+      setEyedropperSample(null)
+    }
+  }, [eyedropperActive, releaseEyedropperCanvas])
+
+  useEffect(() => {
+    return () => {
+      releaseEyedropperCanvas()
+    }
+  }, [releaseEyedropperCanvas])
 
   const samplePixelAtClientPoint = useCallback((clientX: number, clientY: number) => {
     const img = imgRef.current
@@ -504,8 +495,8 @@ export const InlinePreview: React.FC = () => {
     previewWheelMode,
     previewAssetId,
     setPreviewAssetId,
-    selectAsset,
     toggleFavorite,
+    patchThumbReady,
     refreshAssets,
     showToast
   } = useLibraryStore(
@@ -518,8 +509,8 @@ export const InlinePreview: React.FC = () => {
       previewWheelMode: s.settings.previewWheelMode,
       previewAssetId: s.previewAssetId,
       setPreviewAssetId: s.setPreviewAssetId,
-      selectAsset: s.selectAsset,
       toggleFavorite: s.toggleFavorite,
+      patchThumbReady: s.patchThumbReady,
       refreshAssets: s.refreshAssets,
       showToast: s.showToast
     }))
@@ -534,7 +525,34 @@ export const InlinePreview: React.FC = () => {
   const imageControlRef = useRef<ImageControlHandle | null>(null)
   const stageContainerRef = useRef<HTMLDivElement>(null)
   const videoElRef = useRef<HTMLVideoElement>(null)
+  const audioElRef = useRef<HTMLAudioElement>(null)
   const lastWheelNavRef = useRef(0)
+
+  // Release <video>/<audio> decoders promptly when switching assets or unmounting
+  useEffect(() => {
+    return () => {
+      const vid = videoElRef.current
+      if (vid) {
+        try {
+          vid.pause()
+          vid.removeAttribute('src')
+          vid.load()
+        } catch {
+          // ignore
+        }
+      }
+      const aud = audioElRef.current
+      if (aud) {
+        try {
+          aud.pause()
+          aud.removeAttribute('src')
+          aud.load()
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [asset?.id])
 
   // Edge floating navigation buttons with 2-second auto-fade
   const [showLeftEdge, setShowLeftEdge] = useState(false)
@@ -623,13 +641,25 @@ export const InlinePreview: React.FC = () => {
     setMdRenderMode('rendered')
 
     if (asset && asset.mediaType === 'text' && isReadableTextExt(asset.ext)) {
+      let cancelled = false
       setTextLoading(true)
       window.api.assets
         .readTextContent(asset.id)
-        .then((res) => setTextData(res))
-        .catch(() => setTextData({ content: '无法读取文本内容。', truncated: false, totalBytes: 0 }))
-        .finally(() => setTextLoading(false))
+        .then((res) => {
+          if (!cancelled) setTextData(res)
+        })
+        .catch(() => {
+          if (!cancelled) setTextData({ content: '无法读取文本内容。', truncated: false, totalBytes: 0 })
+        })
+        .finally(() => {
+          if (!cancelled) setTextLoading(false)
+        })
+      return () => {
+        cancelled = true
+      }
     }
+    setTextLoading(false)
+    return undefined
   }, [asset?.id])
 
   // Auto-prefetch next page when approaching the end of currently loaded assets during inline preview
@@ -643,15 +673,13 @@ export const InlinePreview: React.FC = () => {
     if (currentIndex > 0) {
       const prev = assets[currentIndex - 1]
       setPreviewAssetId(prev.id)
-      selectAsset(prev.id)
     }
-  }, [assets, currentIndex, selectAsset, setPreviewAssetId])
+  }, [assets, currentIndex, setPreviewAssetId])
 
   const goNext = useCallback(async () => {
     if (currentIndex >= 0 && currentIndex < assets.length - 1) {
       const next = assets[currentIndex + 1]
       setPreviewAssetId(next.id)
-      selectAsset(next.id)
       return
     }
     if (currentIndex >= 0 && currentIndex === assets.length - 1 && hasMoreAssets && !loadingMore) {
@@ -660,10 +688,9 @@ export const InlinePreview: React.FC = () => {
       if (currentIndex < latest.length - 1) {
         const next = latest[currentIndex + 1]
         setPreviewAssetId(next.id)
-        selectAsset(next.id)
       }
     }
-  }, [assets, currentIndex, hasMoreAssets, loadingMore, loadMoreAssets, selectAsset, setPreviewAssetId])
+  }, [assets, currentIndex, hasMoreAssets, loadingMore, loadMoreAssets, setPreviewAssetId])
 
   const handleThrottledWheelNavigate = useCallback(
     (dir: -1 | 1) => {
@@ -757,6 +784,10 @@ export const InlinePreview: React.FC = () => {
       } else if (asset.mediaType === 'image' && e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         setEyedropperActive((v) => !v)
+      } else if (asset.mediaType === 'image' && e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        if (e.shiftKey) imageControlRef.current?.rotateCcw()
+        else imageControlRef.current?.rotateCw()
       } else if (asset.mediaType === 'image' && (e.key === '+' || e.key === '=')) {
         imageControlRef.current?.zoomStep(1)
       } else if (asset.mediaType === 'image' && e.key === '-') {
@@ -789,8 +820,8 @@ export const InlinePreview: React.FC = () => {
       const dataUrl = canvas.toDataURL('image/png')
       const saved = await window.api.assets.saveRenderedThumb(asset.id, dataUrl)
       if (saved) {
+        patchThumbReady({ assetId: asset.id, thumbPath: saved })
         showToast('已将当前视频帧设为封面缩略图', 'success')
-        await refreshAssets()
       } else {
         showToast('保存封面缩略图失败', 'error')
       }
@@ -800,6 +831,12 @@ export const InlinePreview: React.FC = () => {
       setCapturingVideoCover(false)
     }
   }
+
+  useEffect(() => {
+    if (previewAssetId != null && !asset) {
+      setPreviewAssetId(null)
+    }
+  }, [previewAssetId, asset, setPreviewAssetId])
 
   if (!asset) return null
 
@@ -897,7 +934,7 @@ export const InlinePreview: React.FC = () => {
                 {asset.extraMeta?.bitrate ? ` · ${Math.round(asset.extraMeta.bitrate / 1000)} kbps` : ''}
               </div>
             </div>
-            <audio key={asset.id} src={fileUrl} controls autoPlay className="w-full" />
+            <audio ref={audioElRef} key={asset.id} src={fileUrl} controls autoPlay className="w-full" />
           </div>
         </div>
       )

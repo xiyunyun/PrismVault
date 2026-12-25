@@ -161,7 +161,8 @@ const api: XiyunApi = {
       return () => ipcRenderer.removeListener('event:window-maximized', listener)
     },
     onWebClipperImported: (cb) => {
-      const listener = (_e: Electron.IpcRendererEvent, info: { count: number; label: string }) => cb(info)
+      const listener = (_e: Electron.IpcRendererEvent, info: { count: number; label: string; duplicate?: boolean }) =>
+        cb(info)
       ipcRenderer.on('event:webclipper-imported', listener)
       return () => ipcRenderer.removeListener('event:webclipper-imported', listener)
     },

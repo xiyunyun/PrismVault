@@ -1,7 +1,7 @@
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
-import { getDb } from '../db'
+import { getDb, isShuttingDown } from '../db'
 import {
   getAllSettings,
   getSourceRootById,
@@ -53,6 +53,12 @@ class IndexScanner {
 
   private emitChanged(): void {
     for (const cb of this.changedListeners) cb()
+  }
+
+  notifyChanged(): void {
+    if (!isShuttingDown()) {
+      this.emitChanged()
+    }
   }
 
   private matchesIgnore(name: string, patterns: string[]): boolean {
@@ -186,13 +192,35 @@ class IndexScanner {
     }
 
     // Prevent overlapping source roots from re-scanning files already owned by another source root
-    const otherPathRows = db
-      .prepare(`SELECT LOWER(file_path) AS p FROM assets WHERE root_id != ?`)
-      .all(root.id) as Array<{ p: string }>
-    const claimedByOtherRoots = new Set<string>(otherPathRows.map((r) => r.p))
+    const currentPrefix = currentRootNorm.endsWith(path.sep) ? currentRootNorm : currentRootNorm + path.sep
+    let hasOverlappingRoots = false
+    for (const srDir of otherRootDirs) {
+      const srPrefix = srDir.endsWith(path.sep) ? srDir : srDir + path.sep
+      if (srDir.startsWith(currentPrefix) || currentRootNorm.startsWith(srPrefix)) {
+        hasOverlappingRoots = true
+        break
+      }
+    }
+    const claimedByOtherRoots = hasOverlappingRoots
+      ? new Set<string>(
+          (
+            db
+              .prepare(`SELECT LOWER(file_path) AS p FROM assets WHERE root_id != ?`)
+              .all(root.id) as Array<{ p: string }>
+          ).map((r) => r.p)
+        )
+      : new Set<string>()
 
     const byPath = new Map(existingRows.map((r) => [r.file_path.toLowerCase(), r]))
     const seenPaths = new Set<string>()
+    const restoredIds: number[] = []
+    const modifiedFiles: Array<{
+      id: number
+      filePath: string
+      ext: string
+      mediaType: ReturnType<typeof classifyExtension>
+      stat: fs.Stats
+    }> = []
     const newFiles: Array<{
       filePath: string
       fileName: string
@@ -202,6 +230,7 @@ class IndexScanner {
 
     // Walk directory tree recursively
     const walk = async (dir: string): Promise<void> => {
+      if (isShuttingDown()) return
       let entries: fs.Dirent[]
       try {
         entries = await fsp.readdir(dir, { withFileTypes: true })
@@ -210,6 +239,7 @@ class IndexScanner {
       }
 
       for (const entry of entries) {
+        if (isShuttingDown()) return
         if (this.matchesIgnore(entry.name, root.ignorePatterns)) continue
         const fullPath = path.join(dir, entry.name)
 
@@ -241,10 +271,9 @@ class IndexScanner {
           if (existing) {
             const mtimeMs = Math.floor(stat.mtimeMs)
             const size = stat.size
-            // Restore if previously missing
+            // Queue restore if previously missing
             if (existing.status === 'missing') {
-              db.prepare(`UPDATE assets SET status = 'active' WHERE id = ?`).run(existing.id)
-              changed = true
+              restoredIds.push(Number(existing.id))
             }
             // Fast-skip unchanged files
             if (Number(existing.file_size) === size && Math.abs(Number(existing.modified_at) - mtimeMs) <= 1000) {
@@ -269,36 +298,13 @@ class IndexScanner {
               continue
             }
 
-            // File modified in-place -> update metadata & fingerprint
-            const fp = await computeFingerprint(fullPath, size)
-            const meta = await extractAssetMetadata(fullPath, ext, mediaType)
-            db.prepare(
-              `UPDATE assets
-               SET file_size = ?, created_at = ?, modified_at = ?, fingerprint = ?,
-                   width = ?, height = ?, duration = ?, extra_meta = ?, text_snippet = ?,
-                   thumb_path = NULL, indexed_at = ?
-               WHERE id = ?`
-            ).run(
-              size,
-              Math.floor(stat.birthtimeMs || stat.ctimeMs),
-              mtimeMs,
-              fp,
-              meta.width,
-              meta.height,
-              meta.duration,
-              meta.extraMeta ? JSON.stringify(meta.extraMeta) : null,
-              meta.textSnippet,
-              Date.now(),
-              existing.id
-            )
-            progress.updated++
-            changed = true
-            thumbnailQueue.enqueue({
-              assetId: Number(existing.id),
+            // Queue in-place modified file for concurrent extraction + batched transaction commit
+            modifiedFiles.push({
+              id: Number(existing.id),
               filePath: fullPath,
               ext,
               mediaType,
-              duration: meta.duration
+              stat
             })
           } else if (!claimedByOtherRoots.has(key)) {
             newFiles.push({ filePath: fullPath, fileName: entry.name, ext, stat })
@@ -308,6 +314,95 @@ class IndexScanner {
     }
 
     await walk(root.path)
+    if (isShuttingDown()) return changed
+
+    const SCAN_BATCH_SIZE = 40
+    const SCAN_CONCURRENCY = 4
+
+    // Step 0a: Batch-restore previously missing files that reappeared on disk
+    if (restoredIds.length > 0) {
+      const restoreStmt = db.prepare(`UPDATE assets SET status = 'active' WHERE id = ?`)
+      db.exec('BEGIN')
+      try {
+        for (const id of restoredIds) restoreStmt.run(id)
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
+      }
+      changed = true
+    }
+
+    // Step 0b: Batch-update modified files with 4x concurrency + single SQLite transaction per 40 items
+    if (modifiedFiles.length > 0) {
+      const updateStmt = db.prepare(
+        `UPDATE assets
+         SET file_size = ?, created_at = ?, modified_at = ?, fingerprint = ?,
+             width = ?, height = ?, duration = ?, extra_meta = ?, text_snippet = ?,
+             thumb_path = NULL, indexed_at = ?
+         WHERE id = ?`
+      )
+      for (let batchStart = 0; batchStart < modifiedFiles.length; batchStart += SCAN_BATCH_SIZE) {
+        if (isShuttingDown()) return changed
+        const slice = modifiedFiles.slice(batchStart, batchStart + SCAN_BATCH_SIZE)
+        const prepared: Array<{
+          item: (typeof modifiedFiles)[number]
+          fp: string | null
+          meta: Awaited<ReturnType<typeof extractAssetMetadata>>
+        }> = new Array(slice.length)
+        let cursor = 0
+        const workers = Array.from({ length: Math.min(SCAN_CONCURRENCY, slice.length) }, async () => {
+          while (true) {
+            const idx = cursor++
+            if (idx >= slice.length) break
+            const item = slice[idx]
+            const fp = await computeFingerprint(item.filePath, item.stat.size)
+            const meta = await extractAssetMetadata(item.filePath, item.ext, item.mediaType)
+            prepared[idx] = { item, fp, meta }
+          }
+        })
+        await Promise.all(workers)
+        if (isShuttingDown()) return changed
+
+        const modNow = Date.now()
+        db.exec('BEGIN')
+        try {
+          for (const p of prepared) {
+            if (!p) continue
+            updateStmt.run(
+              p.item.stat.size,
+              Math.floor(p.item.stat.birthtimeMs || p.item.stat.ctimeMs),
+              Math.floor(p.item.stat.mtimeMs),
+              p.fp,
+              p.meta.width,
+              p.meta.height,
+              p.meta.duration,
+              p.meta.extraMeta ? JSON.stringify(p.meta.extraMeta) : null,
+              p.meta.textSnippet,
+              modNow,
+              p.item.id
+            )
+            progress.updated++
+            changed = true
+          }
+          db.exec('COMMIT')
+        } catch (err) {
+          db.exec('ROLLBACK')
+          throw err
+        }
+
+        for (const p of prepared) {
+          if (!p) continue
+          thumbnailQueue.enqueue({
+            assetId: p.item.id,
+            filePath: p.item.filePath,
+            ext: p.item.ext,
+            mediaType: p.item.mediaType,
+            duration: p.meta.duration
+          })
+        }
+      }
+    }
 
     // Step 1: Identify assets in this root that were not seen on disk
     const disappearedIds: number[] = []
@@ -362,8 +457,6 @@ class IndexScanner {
     }
 
     // Step 3: Process new files with bounded concurrency (4x) + batched SQLite transactions
-    const SCAN_BATCH_SIZE = 40
-    const SCAN_CONCURRENCY = 4
     const now = Date.now()
     let lastEmitAt = 0
 
@@ -522,26 +615,39 @@ class IndexScanner {
   }
 
   /**
-   * Single-file upsert triggered by real-time file watcher.
+   * Single-file upsert triggered by real-time file watcher or explicit import/conversion.
    */
-  async indexSingleFile(rootId: number, filePath: string, precomputedFingerprint?: string | null): Promise<void> {
+  async indexSingleFile(
+    rootId: number,
+    filePath: string,
+    precomputedFingerprint?: string | null,
+    opts?: { allowRelink?: boolean; silentChanged?: boolean }
+  ): Promise<boolean> {
+    if (isShuttingDown()) return false
     const root = getSourceRootById(rootId)
-    if (!root) return
+    if (!root) return false
     const fileName = path.basename(filePath)
-    if (this.matchesIgnore(fileName, root.ignorePatterns)) return
+    if (this.matchesIgnore(fileName, root.ignorePatterns)) return false
 
     const ext = normalizeExt(path.extname(fileName))
     const mediaType = classifyExtension(ext)
     const settings = getAllSettings()
-    if (mediaType === 'other' && !settings.includeOtherFiles) return
+    if (mediaType === 'other' && !settings.includeOtherFiles) return false
 
     let stat: fs.Stats
     try {
       stat = await fsp.stat(filePath)
-      if (!stat.isFile()) return
+      if (!stat.isFile()) return false
     } catch {
-      return
+      return false
     }
+
+    const size = stat.size
+    const mtimeMs = Math.floor(stat.mtimeMs)
+    const ctimeMs = Math.floor(stat.birthtimeMs || stat.ctimeMs)
+    const fp = precomputedFingerprint !== undefined ? precomputedFingerprint : await computeFingerprint(filePath, size)
+    const meta = await extractAssetMetadata(filePath, ext, mediaType)
+    if (isShuttingDown()) return false
 
     const db = getDb()
     const existing =
@@ -554,13 +660,10 @@ class IndexScanner {
             .get(filePath) as { id: number; file_size: number; modified_at: number } | undefined)
         : undefined)
 
-    const size = stat.size
-    const mtimeMs = Math.floor(stat.mtimeMs)
-    const ctimeMs = Math.floor(stat.birthtimeMs || stat.ctimeMs)
-    const fp = precomputedFingerprint !== undefined ? precomputedFingerprint : await computeFingerprint(filePath, size)
-    const meta = await extractAssetMetadata(filePath, ext, mediaType)
     const mimeType = getMimeType(ext)
     const now = Date.now()
+    const allowRelink = opts?.allowRelink !== false
+    const silentChanged = Boolean(opts?.silentChanged)
 
     if (existing) {
       db.prepare(
@@ -581,12 +684,12 @@ class IndexScanner {
         existing.id
       )
       thumbnailQueue.enqueue({ assetId: Number(existing.id), filePath, ext, mediaType, duration: meta.duration })
-      this.emitChanged()
-      return
+      if (!silentChanged) this.emitChanged()
+      return true
     }
 
     // Check if matches a missing asset (rename/move inside watched dir)
-    if (fp) {
+    if (allowRelink && fp) {
       const missingRow = db
         .prepare(`SELECT id FROM assets WHERE status = 'missing' AND fingerprint = ? LIMIT 1`)
         .get(fp) as { id: number } | undefined
@@ -597,8 +700,8 @@ class IndexScanner {
                file_size = ?, created_at = ?, modified_at = ?, status = 'active', indexed_at = ?
            WHERE id = ?`
         ).run(rootId, filePath, fileName, ext, mediaType, mimeType, size, ctimeMs, mtimeMs, now, missingRow.id)
-        this.emitChanged()
-        return
+        if (!silentChanged) this.emitChanged()
+        return true
       }
     }
 
@@ -636,13 +739,15 @@ class IndexScanner {
         mediaType,
         duration: meta.duration
       })
-      this.emitChanged()
+      if (!silentChanged) this.emitChanged()
+      return true
     } catch {
-      // ignore race
+      return false
     }
   }
 
-  markFileMissing(filePath: string): void {
+  markFileMissing(filePath: string, opts?: { silentChanged?: boolean }): boolean {
+    if (isShuttingDown()) return false
     const db = getDb()
     let res = db
       .prepare(`UPDATE assets SET status = 'missing' WHERE file_path = ? AND status = 'active'`)
@@ -653,8 +758,10 @@ class IndexScanner {
         .run(filePath)
     }
     if (Number(res.changes) > 0) {
-      this.emitChanged()
+      if (!opts?.silentChanged) this.emitChanged()
+      return true
     }
+    return false
   }
 }
 

@@ -172,15 +172,16 @@ export async function createGroupWithDiskSync(data: {
       ) {
         const cleanName = validateFolderName(data.name)
         const targetDir = path.join(path.resolve(parent!.linkedDirPath!), cleanName)
-        watcherManager.suppressRoot(parent!.sourceRootId!)
-        await fsp.mkdir(targetDir, { recursive: true })
-        return createGroup({
-          name: cleanName,
-          parentId: data.parentId,
-          color: data.color,
-          sourceRootId: parent!.sourceRootId!,
-          linkedDirPath: targetDir,
-          groupKind: parent!.groupKind === 'custom_physical' ? 'custom_physical' : 'structured'
+        return watcherManager.withSuppressedRoots([parent!.sourceRootId!], async () => {
+          await fsp.mkdir(targetDir, { recursive: true })
+          return createGroup({
+            name: cleanName,
+            parentId: data.parentId,
+            color: data.color,
+            sourceRootId: parent!.sourceRootId!,
+            linkedDirPath: targetDir,
+            groupKind: parent!.groupKind === 'custom_physical' ? 'custom_physical' : 'structured'
+          })
         })
       }
     }
@@ -203,14 +204,15 @@ export async function createGroupWithDiskSync(data: {
     const targetDir = path.join(resolvedBaseDir, cleanName)
     await fsp.mkdir(targetDir, { recursive: true })
     const rootId = ensureSourceRootForPhysicalDir(resolvedBaseDir, targetDir)
-    watcherManager.suppressRoot(rootId)
-    return createGroup({
-      name: cleanName,
-      parentId: null,
-      color: data.color,
-      sourceRootId: rootId,
-      linkedDirPath: targetDir,
-      groupKind: 'custom_physical'
+    return watcherManager.withSuppressedRoots([rootId], async () => {
+      return createGroup({
+        name: cleanName,
+        parentId: null,
+        color: data.color,
+        sourceRootId: rootId,
+        linkedDirPath: targetDir,
+        groupKind: 'custom_physical'
+      })
     })
   }
 
@@ -230,8 +232,20 @@ export async function updateGroupWithDiskSync(
   id: number,
   patch: { name?: string; parentId?: number | null; color?: string; sortOrder?: number }
 ): Promise<GroupFlat> {
-  const existing = getGroupById(id)
+  let existing = getGroupById(id)
   if (!existing) throw new Error(`Group ${id} not found`)
+
+  // Handle physical reparent/detach BEFORE rename so simultaneous parentId + name edits never desync DB and disk
+  if (
+    patch.parentId !== undefined &&
+    patch.parentId !== existing.parentId &&
+    shouldGroupSyncToDisk(existing) &&
+    isManagedSubfolder(existing.linkedDirPath!, existing.sourceRootId!)
+  ) {
+    await reorderGroupWithDiskSync(id, patch.parentId, [])
+    existing = getGroupById(id)
+    if (!existing) throw new Error(`Group ${id} not found`)
+  }
 
   if (
     shouldGroupSyncToDisk(existing) &&
@@ -248,10 +262,11 @@ export async function updateGroupWithDiskSync(
       if (!caseOnlyRename && fs.existsSync(newDir)) {
         throw new Error(`本地目录已存在同名文件夹「${cleanName}」，无法重命名`)
       }
-      watcherManager.suppressRoot(existing.sourceRootId!)
-      await fsp.rename(oldDir, newDir)
-      rewritePathsAfterDirMove(oldDir, newDir)
-      invalidateMediaProtocolCache()
+      await watcherManager.withSuppressedRoots([existing.sourceRootId!], async () => {
+        await fsp.rename(oldDir, newDir)
+        rewritePathsAfterDirMove(oldDir, newDir)
+        invalidateMediaProtocolCache()
+      })
     }
   }
 
@@ -289,12 +304,15 @@ export async function reorderGroupWithDiskSync(
           if (fs.existsSync(newDir)) {
             throw new Error(`目标文件夹下已存在同名子目录「${folderName}」`)
           }
-          watcherManager.suppressRoot(existing.sourceRootId!)
-          watcherManager.suppressRoot(targetParent!.sourceRootId!)
-          await fsp.mkdir(targetParentDir, { recursive: true })
-          await movePathSafe(oldDir, newDir)
-          rewritePathsAfterDirMove(oldDir, newDir, targetParent!.sourceRootId!)
-          invalidateMediaProtocolCache()
+          await watcherManager.withSuppressedRoots(
+            [existing.sourceRootId!, targetParent!.sourceRootId!],
+            async () => {
+              await fsp.mkdir(targetParentDir, { recursive: true })
+              await movePathSafe(oldDir, newDir)
+              rewritePathsAfterDirMove(oldDir, newDir, targetParent!.sourceRootId!)
+              invalidateMediaProtocolCache()
+            }
+          )
         }
       } else {
         detachGroupLinksForSubtree(id)
@@ -309,10 +327,11 @@ export async function reorderGroupWithDiskSync(
           if (fs.existsSync(newDir)) {
             throw new Error(`根目录「${root.path}」下已存在同名文件夹「${folderName}」`)
           }
-          watcherManager.suppressRoot(existing.sourceRootId!)
-          await movePathSafe(oldDir, newDir)
-          rewritePathsAfterDirMove(oldDir, newDir, existing.sourceRootId!)
-          invalidateMediaProtocolCache()
+          await watcherManager.withSuppressedRoots([existing.sourceRootId!], async () => {
+            await movePathSafe(oldDir, newDir)
+            rewritePathsAfterDirMove(oldDir, newDir, existing.sourceRootId!)
+            invalidateMediaProtocolCache()
+          })
         }
       }
     } else {
@@ -336,17 +355,18 @@ export async function deleteGroupWithDiskSync(
 
   if (shouldGroupSyncToDisk(existing) && isManagedSubfolder(existing!.linkedDirPath!, existing!.sourceRootId!)) {
     const dirToTrash = path.resolve(existing!.linkedDirPath!)
-    watcherManager.suppressRoot(existing!.sourceRootId!)
-    const affectedAssetIds = getAssetIdsUnderDir(dirToTrash)
-    if (fs.existsSync(dirToTrash)) {
-      await shell.trashItem(dirToTrash)
-      trashedLocalDir = true
-    }
-    if (affectedAssetIds.length > 0) {
-      await cleanupThumbsForAssetIds(affectedAssetIds)
-      deleteAssetsByIds(affectedAssetIds)
-      invalidateMediaProtocolCache()
-    }
+    await watcherManager.withSuppressedRoots([existing!.sourceRootId!], async () => {
+      const affectedAssetIds = getAssetIdsUnderDir(dirToTrash)
+      if (fs.existsSync(dirToTrash)) {
+        await shell.trashItem(dirToTrash)
+        trashedLocalDir = true
+      }
+      if (affectedAssetIds.length > 0) {
+        await cleanupThumbsForAssetIds(affectedAssetIds)
+        deleteAssetsByIds(affectedAssetIds)
+        invalidateMediaProtocolCache()
+      }
+    })
   }
 
   deleteGroup(id)
@@ -370,63 +390,74 @@ export async function assignAssetsToGroupsWithDiskSync(
     if (targetGroup && shouldGroupSyncToDisk(targetGroup)) {
       const targetDir = path.resolve(targetGroup.linkedDirPath!)
       await fsp.mkdir(targetDir, { recursive: true })
-      watcherManager.suppressRoot(targetGroup.sourceRootId!)
-
+      const suppressedRoots = new Set<number>([targetGroup.sourceRootId!])
+      watcherManager.beginSuppress(targetGroup.sourceRootId!)
       const virtualFallbackIds: number[] = []
       let anyDiskChange = false
 
-      for (const aid of assetIds) {
-        const asset = getAssetById(aid)
-        if (!asset || asset.status !== 'active' || !fs.existsSync(asset.filePath)) {
-          virtualFallbackIds.push(aid)
-          continue
-        }
-
-        const curDir = path.dirname(path.resolve(asset.filePath))
-        const alreadyInTargetDir = isSamePath(curDir, targetDir)
-
-        if (mode === 'copy') {
-          if (alreadyInTargetDir) {
-            assignAssetsToGroups([aid], [targetGroup.id])
+      try {
+        for (const aid of assetIds) {
+          const asset = getAssetById(aid)
+          if (!asset || asset.status !== 'active' || !fs.existsSync(asset.filePath)) {
+            virtualFallbackIds.push(aid)
             continue
           }
-          // For structured groups from another unrelated drive when copying via right-click, keep virtual unless custom_physical or explicit drag copy
-          if (targetGroup.groupKind === 'custom_physical' || asset.rootId === targetGroup.sourceRootId) {
-            const destPath = makeUniqueFilePath(targetDir, asset.fileName)
-            await fsp.copyFile(asset.filePath, destPath)
-            const srcStat = await fsp.stat(asset.filePath).catch(() => null)
-            if (srcStat) {
-              await fsp.utimes(destPath, srcStat.atime, srcStat.mtime).catch(() => undefined)
+
+          const curDir = path.dirname(path.resolve(asset.filePath))
+          const alreadyInTargetDir = isSamePath(curDir, targetDir)
+
+          if (mode === 'copy') {
+            if (alreadyInTargetDir) {
+              assignAssetsToGroups([aid], [targetGroup.id])
+              continue
             }
-            await indexScanner.indexSingleFile(targetGroup.sourceRootId!, destPath)
-            const newId = findAssetIdByPath(destPath)
-            if (newId != null) {
-              if (asset.note && asset.note.trim()) updateAssetNote(newId, asset.note)
-              if (asset.isFavorite) setAssetsFavorite([newId], true)
-              assignAssetsToGroups([newId], [targetGroup.id])
+            // For structured groups from another unrelated drive when copying via right-click, keep virtual unless custom_physical or explicit drag copy
+            if (targetGroup.groupKind === 'custom_physical' || asset.rootId === targetGroup.sourceRootId) {
+              const destPath = makeUniqueFilePath(targetDir, asset.fileName)
+              await fsp.copyFile(asset.filePath, destPath)
+              const srcStat = await fsp.stat(asset.filePath).catch(() => null)
+              if (srcStat) {
+                await fsp.utimes(destPath, srcStat.atime, srcStat.mtime).catch(() => undefined)
+              }
+              await indexScanner.indexSingleFile(targetGroup.sourceRootId!, destPath, undefined, {
+                allowRelink: false
+              })
+              const newId = findAssetIdByPath(destPath)
+              if (newId != null) {
+                if (asset.note && asset.note.trim()) updateAssetNote(newId, asset.note)
+                if (asset.isFavorite) setAssetsFavorite([newId], true)
+                assignAssetsToGroups([newId], [targetGroup.id])
+              }
+              anyDiskChange = true
+              continue
+            }
+            virtualFallbackIds.push(aid)
+            continue
+          }
+
+          // mode === 'move'
+          if (!alreadyInTargetDir && (targetGroup.groupKind === 'custom_physical' || asset.rootId === targetGroup.sourceRootId)) {
+            const destPath = makeUniqueFilePath(targetDir, asset.fileName)
+            if (!suppressedRoots.has(asset.rootId)) {
+              suppressedRoots.add(asset.rootId)
+              watcherManager.beginSuppress(asset.rootId)
+            }
+            await movePathSafe(asset.filePath, destPath)
+            rewriteAssetPathAfterMove(aid, destPath, path.basename(destPath), targetGroup.sourceRootId!, targetGroup.id)
+            if (sourceGroupId != null && sourceGroupId !== targetGroup.id) {
+              moveAssetGroupMembership([aid], targetGroup.id, [sourceGroupId])
             }
             anyDiskChange = true
             continue
           }
+
+          // Already in target dir or unrelated source root fallback
           virtualFallbackIds.push(aid)
-          continue
         }
-
-        // mode === 'move'
-        if (!alreadyInTargetDir && (targetGroup.groupKind === 'custom_physical' || asset.rootId === targetGroup.sourceRootId)) {
-          const destPath = makeUniqueFilePath(targetDir, asset.fileName)
-          watcherManager.suppressRoot(asset.rootId)
-          await movePathSafe(asset.filePath, destPath)
-          rewriteAssetPathAfterMove(aid, destPath, path.basename(destPath), targetGroup.sourceRootId!, targetGroup.id)
-          if (sourceGroupId != null && sourceGroupId !== targetGroup.id) {
-            moveAssetGroupMembership([aid], targetGroup.id, [sourceGroupId])
-          }
-          anyDiskChange = true
-          continue
+      } finally {
+        for (const rid of suppressedRoots) {
+          watcherManager.endSuppress(rid, 2200)
         }
-
-        // Already in target dir or unrelated source root fallback
-        virtualFallbackIds.push(aid)
       }
 
       if (anyDiskChange) {
@@ -492,62 +523,72 @@ export async function convertVirtualGroupToPhysical(opts: {
   await fsp.mkdir(rootTargetDir, { recursive: true })
 
   const rootId = ensureSourceRootForPhysicalDir(resolvedBaseDir, rootTargetDir)
-  watcherManager.suppressRoot(rootId, 5000)
+  const suppressedRoots = new Set<number>([rootId])
+  watcherManager.beginSuppress(rootId)
 
   let foldersCreated = 0
   let filesProcessed = 0
 
-  const walkAndMaterialize = async (group: GroupFlat, targetDir: string): Promise<void> => {
-    const dirExisted = fs.existsSync(targetDir)
-    await fsp.mkdir(targetDir, { recursive: true })
-    if (!dirExisted) foldersCreated++
+  try {
+    const walkAndMaterialize = async (group: GroupFlat, targetDir: string): Promise<void> => {
+      const dirExisted = fs.existsSync(targetDir)
+      await fsp.mkdir(targetDir, { recursive: true })
+      if (!dirExisted) foldersCreated++
 
-    updateGroupLinkAndKind(group.id, rootId, targetDir, 'custom_physical')
+      updateGroupLinkAndKind(group.id, rootId, targetDir, 'custom_physical')
 
-    const directAssets = getAssetsDirectlyInGroup(group.id)
-    for (const asset of directAssets) {
-      if (!fs.existsSync(asset.filePath)) continue
-      const curDir = path.dirname(path.resolve(asset.filePath))
-      if (isSamePath(curDir, targetDir)) continue
+      const directAssets = getAssetsDirectlyInGroup(group.id)
+      for (const asset of directAssets) {
+        if (!fs.existsSync(asset.filePath)) continue
+        const curDir = path.dirname(path.resolve(asset.filePath))
+        if (isSamePath(curDir, targetDir)) continue
 
-      const destPath = makeUniqueFilePath(targetDir, asset.fileName)
-      if (opts.fileAction === 'move') {
-        watcherManager.suppressRoot(asset.rootId, 5000)
-        await movePathSafe(asset.filePath, destPath)
-        const db = getDb()
-        db.prepare('UPDATE assets SET file_path = ?, file_name = ?, root_id = ? WHERE id = ?').run(
-          path.resolve(destPath),
-          path.basename(destPath),
-          rootId,
-          asset.id
-        )
-        filesProcessed++
-      } else {
-        await fsp.copyFile(asset.filePath, destPath)
-        const srcStat = await fsp.stat(asset.filePath).catch(() => null)
-        if (srcStat) {
-          await fsp.utimes(destPath, srcStat.atime, srcStat.mtime).catch(() => undefined)
+        const destPath = makeUniqueFilePath(targetDir, asset.fileName)
+        if (opts.fileAction === 'move') {
+          if (!suppressedRoots.has(asset.rootId)) {
+            suppressedRoots.add(asset.rootId)
+            watcherManager.beginSuppress(asset.rootId)
+          }
+          await movePathSafe(asset.filePath, destPath)
+          const db = getDb()
+          db.prepare('UPDATE assets SET file_path = ?, file_name = ?, root_id = ? WHERE id = ?').run(
+            path.resolve(destPath),
+            path.basename(destPath),
+            rootId,
+            asset.id
+          )
+          filesProcessed++
+        } else {
+          await fsp.copyFile(asset.filePath, destPath)
+          const srcStat = await fsp.stat(asset.filePath).catch(() => null)
+          if (srcStat) {
+            await fsp.utimes(destPath, srcStat.atime, srcStat.mtime).catch(() => undefined)
+          }
+          await indexScanner.indexSingleFile(rootId, destPath, undefined, { allowRelink: false })
+          const newId = findAssetIdByPath(destPath)
+          if (newId != null) {
+            if (asset.note && asset.note.trim()) updateAssetNote(newId, asset.note)
+            if (asset.isFavorite) setAssetsFavorite([newId], true)
+            replaceGroupAssetEdge(group.id, asset.id, newId)
+          }
+          filesProcessed++
         }
-        await indexScanner.indexSingleFile(rootId, destPath)
-        const newId = findAssetIdByPath(destPath)
-        if (newId != null) {
-          if (asset.note && asset.note.trim()) updateAssetNote(newId, asset.note)
-          if (asset.isFavorite) setAssetsFavorite([newId], true)
-          replaceGroupAssetEdge(group.id, asset.id, newId)
-        }
-        filesProcessed++
+      }
+
+      const children = getChildGroupsByParentId(group.id)
+      for (const child of children) {
+        const childName = validateFolderName(child.name)
+        await walkAndMaterialize(child, path.join(targetDir, childName))
       }
     }
 
-    const children = getChildGroupsByParentId(group.id)
-    for (const child of children) {
-      const childName = validateFolderName(child.name)
-      await walkAndMaterialize(child, path.join(targetDir, childName))
+    await walkAndMaterialize(rootGroup, rootTargetDir)
+    invalidateMediaProtocolCache()
+  } finally {
+    for (const rid of suppressedRoots) {
+      watcherManager.endSuppress(rid, 3000)
     }
   }
-
-  await walkAndMaterialize(rootGroup, rootTargetDir)
-  invalidateMediaProtocolCache()
 
   return {
     ok: true,

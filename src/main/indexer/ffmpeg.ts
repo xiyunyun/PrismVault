@@ -10,6 +10,7 @@ const execFileAsync = promisify(execFile)
 
 let cachedStatus: FfmpegStatus | null = null
 let cachedCustomPath = ''
+const libwebpSupportCache = new Map<string, boolean>()
 
 async function findExecutableInPath(binName: string): Promise<string | null> {
   const cmd = process.platform === 'win32' ? 'where' : 'which'
@@ -29,6 +30,9 @@ export async function resolveFfmpeg(forceRefresh = false): Promise<FfmpegStatus>
   const settings = getAllSettings()
   const custom = (settings.ffmpegPath || '').trim()
 
+  if (forceRefresh) {
+    libwebpSupportCache.clear()
+  }
   if (!forceRefresh && cachedStatus && cachedCustomPath === custom) {
     return cachedStatus
   }
@@ -165,38 +169,47 @@ export async function extractVideoFrame(
       ? Math.min(Math.max(1, durationSec * 0.12), 10)
       : 0.5
 
+  const scaleFilter = "scale='min(480,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+  const ffmpegBin = status.ffmpegPath!
+
   const runCapture = async (ss: number): Promise<boolean> => {
-    try {
-      await execFileAsync(
-        status.ffmpegPath!,
-        [
-          '-y',
-          '-ss',
-          ss.toFixed(2),
-          '-i',
-          filePath,
-          '-vframes',
-          '1',
-          '-vf',
-          "scale='min(480,iw)':-2",
-          '-c:v',
-          'libwebp',
-          '-quality',
-          '80',
-          outputPath
-        ],
-        { timeout: 15000 }
-      )
-      if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
-        return true
+    const knownLibwebp = libwebpSupportCache.get(ffmpegBin)
+    let triedLibwebp = false
+    if (knownLibwebp !== false) {
+      triedLibwebp = true
+      try {
+        await execFileAsync(
+          ffmpegBin,
+          [
+            '-y',
+            '-ss',
+            ss.toFixed(2),
+            '-i',
+            filePath,
+            '-vframes',
+            '1',
+            '-vf',
+            scaleFilter,
+            '-c:v',
+            'libwebp',
+            '-quality',
+            '80',
+            outputPath
+          ],
+          { timeout: 15000 }
+        )
+        if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
+          libwebpSupportCache.set(ffmpegBin, true)
+          return true
+        }
+      } catch {
+        // Fall back to universal built-in PNG encoder piped through sharp -> WebP
       }
-    } catch {
-      // Fall back to universal built-in PNG encoder piped through sharp -> WebP
     }
 
     try {
       const { stdout } = await execFileAsync(
-        status.ffmpegPath!,
+        ffmpegBin,
         [
           '-ss',
           ss.toFixed(2),
@@ -205,7 +218,7 @@ export async function extractVideoFrame(
           '-vframes',
           '1',
           '-vf',
-          "scale='min(480,iw)':-2",
+          scaleFilter,
           '-f',
           'image2pipe',
           '-c:v',
@@ -216,7 +229,11 @@ export async function extractVideoFrame(
       )
       if (stdout && stdout.length > 32) {
         await sharp(stdout).webp({ quality: 80 }).toFile(outputPath)
-        return fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0
+        const ok = fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0
+        if (ok && triedLibwebp) {
+          libwebpSupportCache.set(ffmpegBin, false)
+        }
+        return ok
       }
     } catch {
       return false

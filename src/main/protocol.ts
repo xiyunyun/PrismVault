@@ -5,7 +5,7 @@ import { Readable } from 'stream'
 import { protocol } from 'electron'
 import sharp from 'sharp'
 import { getThumbCacheDir } from './db'
-import { getAllSettings, getAssetById, getSourceRootById } from './db/repositories'
+import { getAllSettings, getAssetRouteById, getSourceRootById } from './db/repositories'
 import { getMimeType, isPsdExt, needsTranscodedImagePreview, type MediaType } from '@shared/mediaTypes'
 import { renderPsdToWebp } from './indexer/psd'
 
@@ -43,7 +43,7 @@ function getCachedAssetRoute(assetId: number, bypassCache = false): CachedAssetR
       return hit
     }
   }
-  const asset = getAssetById(assetId)
+  const asset = getAssetRouteById(assetId)
   if (!asset) {
     assetRouteCache.delete(assetId)
     return null
@@ -83,7 +83,7 @@ async function statFileAsync(filePath: string): Promise<fs.Stats | null> {
   }
 }
 
-function resolveSafeThumbPath(rawParam: string): string | null {
+export function resolveSafeThumbPath(rawParam: string): string | null {
   const normalized = rawParam.replace(/\\/g, '/').replace(/^\/+/, '')
   const segments = normalized.split('/').filter(Boolean)
   if (segments.length === 0 || segments.length > 2) return null
@@ -98,7 +98,8 @@ function resolveSafeThumbPath(rawParam: string): string | null {
     targetPath = path.resolve(rootDir, segments[0], segments[1])
   }
 
-  if (!targetPath.toLowerCase().startsWith(rootDir.toLowerCase() + path.sep)) return null
+  const rootPrefix = rootDir.endsWith(path.sep) ? rootDir.toLowerCase() : rootDir.toLowerCase() + path.sep
+  if (!targetPath.toLowerCase().startsWith(rootPrefix)) return null
   return targetPath
 }
 
@@ -149,8 +150,9 @@ function createSafeFileStream(filePath: string, options?: { start?: number; end?
 }
 
 async function ensureHighResPreview(assetId: number, filePath: string, ext: string, modifiedAt: number): Promise<string | null> {
+  const cacheDir = getThumbCacheDir()
   const cacheName = `preview_${assetId}_${modifiedAt}.webp`
-  const cachePath = path.join(getThumbCacheDir(), cacheName)
+  const cachePath = path.join(cacheDir, cacheName)
   if (await statFileAsync(cachePath)) return cachePath
 
   const existingTask = inFlightPreviews.get(cachePath)
@@ -158,18 +160,32 @@ async function ensureHighResPreview(assetId: number, filePath: string, ext: stri
 
   const task = (async (): Promise<string | null> => {
     try {
-      await fsp.mkdir(getThumbCacheDir(), { recursive: true })
+      await fsp.mkdir(cacheDir, { recursive: true })
       if (isPsdExt(ext)) {
-        const res = await renderPsdToWebp(filePath, cachePath, 2560, 2560, 90)
-        return res.ok && (await statFileAsync(cachePath)) ? cachePath : null
+        const res = await renderPsdToWebp(filePath, cachePath, 2560, 2560, 90, 'high')
+        if (!res.ok || !(await statFileAsync(cachePath))) return null
+      } else {
+        // TIFF / TIF high-res decode via sharp
+        await sharp(filePath, { failOn: 'none', pages: 1 })
+          .rotate()
+          .resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 90 })
+          .toFile(cachePath)
+        if (!(await statFileAsync(cachePath))) return null
       }
-      // TIFF / TIF high-res decode via sharp
-      await sharp(filePath, { failOn: 'none', pages: 1 })
-        .rotate()
-        .resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 90 })
-        .toFile(cachePath)
-      return (await statFileAsync(cachePath)) ? cachePath : null
+      // Best-effort cleanup of stale preview_<assetId>_*.webp versions
+      fsp
+        .readdir(cacheDir)
+        .then((files) => {
+          const prefix = `preview_${assetId}_`
+          for (const f of files) {
+            if (f !== cacheName && f.startsWith(prefix) && f.endsWith('.webp')) {
+              fsp.unlink(path.join(cacheDir, f)).catch(() => undefined)
+            }
+          }
+        })
+        .catch(() => undefined)
+      return cachePath
     } catch {
       return null
     } finally {
@@ -250,10 +266,16 @@ export function registerMediaProtocol(): void {
         if (!asset) {
           return new Response('Asset not found', { status: 404 })
         }
+        if (asset.mediaType !== 'model') {
+          return new Response('Forbidden', { status: 403 })
+        }
         let resolved = await resolveCompanionModelFile(asset.filePath, asset.rootId, rawParam)
         if (!resolved) {
           // Retry once bypassing cache in case file was recently moved/relinked
           asset = getCachedAssetRoute(assetId, true)
+          if (asset && asset.mediaType !== 'model') {
+            return new Response('Forbidden', { status: 403 })
+          }
           if (asset) {
             resolved = await resolveCompanionModelFile(asset.filePath, asset.rootId, rawParam)
           }
@@ -293,7 +315,8 @@ export function registerMediaProtocol(): void {
 
         // Transparently serve high-res decoded WebP for PSD / PSB / TIFF images
         if (asset.mediaType === 'image' && needsTranscodedImagePreview(asset.ext)) {
-          const previewPath = await ensureHighResPreview(asset.id, asset.filePath, asset.ext, asset.modifiedAt)
+          const freshMtime = Math.floor(stat.mtimeMs)
+          const previewPath = await ensureHighResPreview(asset.id, asset.filePath, asset.ext, freshMtime)
           if (!previewPath) {
             return new Response('Failed to render image preview', { status: 422 })
           }
@@ -317,11 +340,25 @@ export function registerMediaProtocol(): void {
         const rangeHeader = request.headers.get('range')
 
         if (rangeHeader) {
-          const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader)
-          if (match) {
-            const start = match[1] ? Number(match[1]) : 0
-            const end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1
-            if (start >= total || start > end) {
+          const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim())
+          if (match && (match[1] !== '' || match[2] !== '')) {
+            let start: number
+            let end: number
+            if (match[1] === '') {
+              const suffixLen = Number(match[2])
+              if (!Number.isFinite(suffixLen) || suffixLen <= 0 || total <= 0) {
+                return new Response('Requested range not satisfiable', {
+                  status: 416,
+                  headers: { 'Content-Range': `bytes */${total}` }
+                })
+              }
+              start = Math.max(0, total - suffixLen)
+              end = total - 1
+            } else {
+              start = Number(match[1])
+              end = match[2] !== '' ? Math.min(Number(match[2]), total - 1) : total - 1
+            }
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
               return new Response('Requested range not satisfiable', {
                 status: 416,
                 headers: { 'Content-Range': `bytes */${total}` }

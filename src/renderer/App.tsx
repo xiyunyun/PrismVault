@@ -5,19 +5,13 @@ import { TitleBar } from './components/TitleBar'
 import { LeftSidebar } from './components/LeftSidebar'
 import { TopToolbar } from './components/TopToolbar'
 import { AssetCanvas } from './components/AssetCanvas'
-import { InlinePreview } from './components/InlinePreview'
-import { CompareView } from './components/CompareView'
-import { VideoCompareView } from './components/VideoCompareView'
+import { MultiSelectFloatingBar } from './components/MultiSelectFloatingBar'
 import { RightInspector } from './components/RightInspector'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ClipboardSourceRemoveDialog } from './components/ClipboardSourceRemoveDialog'
 import { StructuredGroupNoticeDialog } from './components/StructuredGroupNoticeDialog'
 import { GroupDragDropDialog } from './components/GroupDragDropDialog'
 import { ImportConflictDialog } from './components/ImportConflictDialog'
-import { ImageConvertModal } from './components/ImageConvertModal'
-import { ImageResizeModal } from './components/ImageResizeModal'
-import { UpdateModal, WhatsNewModal } from './components/UpdateModal'
-import { DuplicateFinderModal } from './components/DuplicateFinderModal'
 import { useLibraryStore } from './store/useLibraryStore'
 import { flattenGroupTree, getCustomBgMediaUrl } from './utils/mediaUrl'
 import { formatFileSize } from '@shared/mediaTypes'
@@ -26,9 +20,45 @@ import type { ClipboardInspectResult, ConflictResolution } from '@shared/types'
 const SettingsModal = React.lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 )
-const QuickSearchApp = React.lazy(() =>
-  import('./components/QuickSearchApp').then((m) => ({ default: m.QuickSearchApp }))
+const InlinePreview = React.lazy(() =>
+  import('./components/InlinePreview').then((m) => ({ default: m.InlinePreview }))
 )
+const CompareView = React.lazy(() =>
+  import('./components/CompareView').then((m) => ({ default: m.CompareView }))
+)
+const VideoCompareView = React.lazy(() =>
+  import('./components/VideoCompareView').then((m) => ({ default: m.VideoCompareView }))
+)
+const ImageConvertModal = React.lazy(() =>
+  import('./components/ImageConvertModal').then((m) => ({ default: m.ImageConvertModal }))
+)
+const ImageResizeModal = React.lazy(() =>
+  import('./components/ImageResizeModal').then((m) => ({ default: m.ImageResizeModal }))
+)
+const DuplicateFinderModal = React.lazy(() =>
+  import('./components/DuplicateFinderModal').then((m) => ({ default: m.DuplicateFinderModal }))
+)
+const UpdateModal = React.lazy(() =>
+  import('./components/UpdateModal').then((m) => ({ default: m.UpdateModal }))
+)
+const WhatsNewModal = React.lazy(() =>
+  import('./components/UpdateModal').then((m) => ({ default: m.WhatsNewModal }))
+)
+
+const LEFT_WIDTH_KEY = 'pv_left_width'
+const RIGHT_WIDTH_KEY = 'pv_right_width'
+
+function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return fallback
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return fallback
+    return Math.min(max, Math.max(min, Math.round(parsed)))
+  } catch {
+    return fallback
+  }
+}
 
 let modelThumbProgressSubscribed = false
 async function enqueueMissing3DThumbsLazily(): Promise<void> {
@@ -45,21 +75,7 @@ async function enqueueMissing3DThumbsLazily(): Promise<void> {
   modelThumbQueue.enqueueMany(missing)
 }
 
-const isQuickSearchMode =
-  typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'quicksearch'
-
 export const App: React.FC = () => {
-  if (isQuickSearchMode) {
-    return (
-      <Suspense fallback={null}>
-        <QuickSearchApp />
-      </Suspense>
-    )
-  }
-  return <MainWorkspaceApp />
-}
-
-const MainWorkspaceApp: React.FC = () => {
   const {
     init,
     refreshAll,
@@ -76,6 +92,11 @@ const MainWorkspaceApp: React.FC = () => {
     compareAssetIds,
     compareMediaType,
     settingsOpen,
+    duplicatesOpen,
+    updateModalOpen,
+    whatsNewOpen,
+    hasConvertAssets,
+    hasResizeAssets,
     backdropStyle,
     backdropMotion,
     customBgPath,
@@ -103,9 +124,14 @@ const MainWorkspaceApp: React.FC = () => {
       compareAssetIds: s.compareAssetIds,
       compareMediaType:
         s.compareAssetIds.length >= 2
-          ? (s.assets.find((a) => a.id === s.compareAssetIds[0])?.mediaType ?? null)
+          ? (s.assetById.get(s.compareAssetIds[0])?.mediaType ?? null)
           : null,
       settingsOpen: s.settingsOpen,
+      duplicatesOpen: s.duplicatesOpen,
+      updateModalOpen: s.updateModalOpen,
+      whatsNewOpen: s.whatsNewOpen,
+      hasConvertAssets: s.convertAssetIds.length > 0,
+      hasResizeAssets: s.resizeAssetIds.length > 0,
       backdropStyle: s.settings.backdropStyle,
       backdropMotion: s.settings.backdropMotion,
       customBgPath: s.settings.customBgPath,
@@ -119,12 +145,17 @@ const MainWorkspaceApp: React.FC = () => {
     }))
   )
 
-  const [leftWidth, setLeftWidth] = useState(268)
-  const [rightWidth, setRightWidth] = useState(330)
+  const [leftWidth, setLeftWidth] = useState(() => readStoredWidth(LEFT_WIDTH_KEY, 268, 210, 400))
+  const [rightWidth, setRightWidth] = useState(() => readStoredWidth(RIGHT_WIDTH_KEY, 330, 280, 480))
   const [externalDragOver, setExternalDragOver] = useState(false)
+  const [customBgError, setCustomBgError] = useState(false)
   const dragDepthRef = useRef(0)
   const importingRef = useRef(false)
-  const resizingRef = useRef<'left' | 'right' | null>(null)
+  const resizeCleanupRef = useRef<(() => void) | null>(null)
+  const leftWidthRef = useRef(leftWidth)
+  const rightWidthRef = useRef(rightWidth)
+  leftWidthRef.current = leftWidth
+  rightWidthRef.current = rightWidth
 
   const activeGroupInfo = useMemo(() => {
     if (groupId == null) return null
@@ -257,10 +288,10 @@ const MainWorkspaceApp: React.FC = () => {
         enqueueMissing3DThumbsLazily().catch(() => undefined)
       }, 800)
     }
-    const scheduleRefresh = () => {
+    const scheduleRefresh = (fromEvent = false) => {
       if (refreshTimer) clearTimeout(refreshTimer)
       refreshTimer = setTimeout(() => {
-        refreshAll()
+        refreshAll(fromEvent ? { fromEvent: true } : undefined)
         scheduleModelThumbs()
       }, 220)
     }
@@ -301,11 +332,15 @@ const MainWorkspaceApp: React.FC = () => {
     })
 
     const unsubChanged = window.api.events.onAssetsChanged(() => {
-      scheduleRefresh()
+      scheduleRefresh(true)
     })
 
     const unsubWebClipper = window.api.events.onWebClipperImported((info) => {
-      showToast(`浏览器插件已采集：${info.label}`, 'success')
+      if (info.duplicate) {
+        showToast(`浏览器插件素材已存在，已同步：${info.label}`, 'info')
+      } else {
+        showToast(`浏览器插件已采集：${info.label}`, 'success')
+      }
       scheduleRefresh()
     })
 
@@ -346,12 +381,8 @@ const MainWorkspaceApp: React.FC = () => {
   // Global keyboard shortcuts (including Ctrl+V clipboard multi-file/image import)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName
-      const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable
-      if (isEditing) return
-
       const state = useLibraryStore.getState()
-      if (
+      const hasBlockingOverlay =
         state.confirmDialog != null ||
         state.clipboardRemoveDialog != null ||
         state.structuredGroupNoticeDialog != null ||
@@ -361,10 +392,34 @@ const MainWorkspaceApp: React.FC = () => {
         state.resizeAssetIds.length > 0 ||
         state.updateModalOpen ||
         state.whatsNewOpen
-      )
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (
+          !hasBlockingOverlay &&
+          !state.settingsOpen &&
+          state.previewAssetId == null &&
+          state.compareAssetIds.length === 0 &&
+          !state.duplicatesOpen
+        ) {
+          e.preventDefault()
+          window.dispatchEvent(new Event('pv:focus-search'))
+        }
         return
+      }
+
+      const tag = (e.target as HTMLElement)?.tagName
+      const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable
+      if (isEditing) return
+
+      if (hasBlockingOverlay) return
       if (state.settingsOpen) {
-        if (e.key === 'Escape') state.closeSettings()
+        if (e.key === 'Escape') {
+          if (state.settingsBusy) {
+            state.showToast('正在执行迁移任务，请等待完成后再关闭', 'info')
+          } else {
+            state.closeSettings()
+          }
+        }
         return
       }
 
@@ -393,8 +448,9 @@ const MainWorkspaceApp: React.FC = () => {
         const selText = window.getSelection()?.toString()
         if (selText && selText.length > 0) return
         e.preventDefault()
-        const idSet = new Set(state.selectedIds)
-        const paths = state.assets.filter((a) => idSet.has(a.id)).map((a) => a.filePath)
+        const paths = state.selectedIds
+          .map((id) => state.assetById.get(id)?.filePath)
+          .filter((p): p is string => Boolean(p))
         if (paths.length > 0) {
           window.api.system
             .copyFilesToClipboard(paths, 'file')
@@ -409,9 +465,32 @@ const MainWorkspaceApp: React.FC = () => {
         return
       }
 
-      if (e.code === 'Space' && state.selectedIds.length === 1) {
+      if ((e.code === 'Space' || e.key === 'Enter') && state.selectedIds.length === 1) {
         e.preventDefault()
         state.setPreviewAssetId(state.selectedIds[0])
+      } else if (e.key === 'Delete' && state.selectedIds.length > 0) {
+        e.preventDefault()
+        const ids = [...state.selectedIds]
+        ;(async () => {
+          const ok = await state.confirm({
+            title: ids.length > 1 ? `移至回收站（${ids.length} 项）` : '移至回收站',
+            message:
+              ids.length > 1
+                ? `确定将选中的 ${ids.length} 个文件移至系统回收站吗？`
+                : '确定将选中的文件移至系统回收站吗？',
+            detail: '硬盘上的原文件将被移至系统回收站，可随时从回收站还原。',
+            confirmText: '移至回收站',
+            variant: 'danger'
+          })
+          if (!ok) return
+          try {
+            const res = await window.api.assets.moveToTrash(ids)
+            useLibraryStore.getState().showToast(`已将 ${res.trashed} 项移至回收站`)
+            await useLibraryStore.getState().refreshAll()
+          } catch {
+            useLibraryStore.getState().showToast('移至回收站失败，请重试', 'error')
+          }
+        })()
       } else if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && state.selectedIds.length > 0) {
         e.preventDefault()
         state.toggleFavorite(state.selectedIds)
@@ -422,9 +501,8 @@ const MainWorkspaceApp: React.FC = () => {
         state.selectedIds.length >= 2 &&
         state.selectedIds.length <= 16
       ) {
-        const byId = new Map(state.assets.map((a) => [a.id, a]))
         const selected = state.selectedIds
-          .map((id) => byId.get(id))
+          .map((id) => state.assetById.get(id))
           .filter((a): a is NonNullable<typeof a> => Boolean(a))
         if (selected.length >= 2 && selected.length <= 16) {
           const allImages = selected.every((a) => a.mediaType === 'image')
@@ -510,27 +588,62 @@ const MainWorkspaceApp: React.FC = () => {
     }
   }
 
-  // Docked left & right sidebar drag resizing
-  useEffect(() => {
+  // Docked left & right sidebar drag resizing (listeners bound only during active drag + rAF throttled)
+  const startResize = useCallback((side: 'left' | 'right') => {
+    resizeCleanupRef.current?.()
+    document.body.style.cursor = 'col-resize'
+    let rafId: number | null = null
+    let latestClientX = 0
+
+    const applyMove = () => {
+      rafId = null
+      if (side === 'left') {
+        const next = Math.min(400, Math.max(210, Math.round(latestClientX)))
+        leftWidthRef.current = next
+        setLeftWidth(next)
+      } else {
+        const next = Math.min(480, Math.max(280, Math.round(window.innerWidth - latestClientX)))
+        rightWidthRef.current = next
+        setRightWidth(next)
+      }
+    }
+
     const onMouseMove = (e: MouseEvent) => {
-      if (!resizingRef.current) return
-      if (resizingRef.current === 'left') {
-        setLeftWidth(Math.min(400, Math.max(210, e.clientX)))
-      } else if (resizingRef.current === 'right') {
-        setRightWidth(Math.min(480, Math.max(280, window.innerWidth - e.clientX)))
+      latestClientX = e.clientX
+      if (rafId == null) {
+        rafId = requestAnimationFrame(applyMove)
       }
     }
-    const onMouseUp = () => {
-      if (resizingRef.current) {
-        resizingRef.current = null
-        document.body.style.cursor = ''
+
+    const cleanup = (persist: boolean) => {
+      if (rafId != null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
       }
-    }
-    window.addEventListener('mousemove', onMouseMove)
-    window.addEventListener('mouseup', onMouseUp)
-    return () => {
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
+      document.body.style.cursor = ''
+      resizeCleanupRef.current = null
+      if (persist) {
+        try {
+          if (side === 'left') localStorage.setItem(LEFT_WIDTH_KEY, String(leftWidthRef.current))
+          else localStorage.setItem(RIGHT_WIDTH_KEY, String(rightWidthRef.current))
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
+
+    const onMouseUp = () => cleanup(true)
+
+    window.addEventListener('mousemove', onMouseMove)
+    window.addEventListener('mouseup', onMouseUp)
+    resizeCleanupRef.current = () => cleanup(false)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.()
     }
   }, [])
 
@@ -543,6 +656,14 @@ const MainWorkspaceApp: React.FC = () => {
   const safeBgOpacity = Math.max(0.05, Math.min(1, (customBgOpacity ?? 35) / 100))
   const safeBgBlur = Math.max(0, Math.min(40, customBgBlur ?? 6))
   const bgScale = safeBgBlur > 0 ? 1 + Math.min(0.14, safeBgBlur * 0.004) : 1
+
+  useEffect(() => {
+    setCustomBgError(false)
+  }, [customBgUrl])
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-custom-bg', customBgUrl && !customBgError ? 'on' : 'off')
+  }, [customBgUrl, customBgError])
 
   return (
     <div
@@ -565,11 +686,12 @@ const MainWorkspaceApp: React.FC = () => {
             </>
           )}
           {activeBackdrop === 'pastel' && <div className="prism-pastel-mesh" />}
-          {customBgUrl && (
+          {customBgUrl && !customBgError && (
             <img
               src={customBgUrl}
               alt=""
               draggable={false}
+              onError={() => setCustomBgError(true)}
               className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none"
               style={{
                 opacity: safeBgOpacity,
@@ -593,30 +715,27 @@ const MainWorkspaceApp: React.FC = () => {
           <>
             <LeftSidebar width={leftWidth} />
             <div
-              onMouseDown={() => {
-                resizingRef.current = 'left'
-                document.body.style.cursor = 'col-resize'
-              }}
+              onMouseDown={() => startResize('left')}
               className="w-[3px] shrink-0 cursor-col-resize hover:bg-[var(--accent)]/60 transition-colors"
               title="拖拽调整左侧边栏宽度"
             />
           </>
         )}
 
-        <div className="prism-glass-canvas flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+        <div className="prism-glass-canvas relative flex-1 min-w-0 h-full flex flex-col overflow-hidden">
           {!isCanvasHidden && <TopToolbar />}
           <AssetCanvas hidden={isCanvasHidden} />
-          {isPreviewing && <InlinePreview />}
-          {isComparing && (compareMediaType === 'video' ? <VideoCompareView /> : <CompareView />)}
+          {!isCanvasHidden && <MultiSelectFloatingBar />}
+          <Suspense fallback={null}>
+            {isPreviewing && <InlinePreview />}
+            {isComparing && (compareMediaType === 'video' ? <VideoCompareView /> : <CompareView />)}
+          </Suspense>
         </div>
 
         {rightPanelOpen && (
           <>
             <div
-              onMouseDown={() => {
-                resizingRef.current = 'right'
-                document.body.style.cursor = 'col-resize'
-              }}
+              onMouseDown={() => startResize('right')}
               className="w-[3px] shrink-0 cursor-col-resize hover:bg-[var(--accent)]/60 transition-colors"
               title="拖拽调整右侧信息栏宽度"
             />
@@ -672,18 +791,20 @@ const MainWorkspaceApp: React.FC = () => {
         </div>
       )}
 
-      {/* Settings (Lazy-loaded on demand), Duplicate Finder, Update/WhatsNew Modals & Unified Dialogs */}
-      <Suspense fallback={null}>{settingsOpen && <SettingsModal />}</Suspense>
-      <DuplicateFinderModal />
-      <UpdateModal />
-      <WhatsNewModal />
+      {/* Settings, Duplicate Finder, Update/WhatsNew & Image Tool Modals (Lazy-loaded on demand) */}
+      <Suspense fallback={null}>
+        {settingsOpen && <SettingsModal />}
+        {duplicatesOpen && <DuplicateFinderModal />}
+        {updateModalOpen && <UpdateModal />}
+        {whatsNewOpen && <WhatsNewModal />}
+        {hasConvertAssets && <ImageConvertModal />}
+        {hasResizeAssets && <ImageResizeModal />}
+      </Suspense>
       <ConfirmDialog />
       <ClipboardSourceRemoveDialog />
       <StructuredGroupNoticeDialog />
       <GroupDragDropDialog />
       <ImportConflictDialog />
-      <ImageConvertModal />
-      <ImageResizeModal />
 
       {/* Floating Delete / Recycle Bin Progress Card */}
       {trashProgress.running && trashProgress.total > 0 && (

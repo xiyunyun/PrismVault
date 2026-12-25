@@ -3,6 +3,9 @@
   if (window.__PRISMVAULT_CONTENT_LOADED__) return
   window.__PRISMVAULT_CONTENT_LOADED__ = true
 
+  const initialPagePathname = location.pathname
+  const scannedCanvasRefs = new Map()
+  let canvasRefSeq = 0
   let dragDockEnabled = true
   let currentDragMedia = null
   let shadowHost = null
@@ -21,20 +24,10 @@
   // Currently opened cascading menus: array of { parentNode, parentPath, anchorRect, level }
   let activeCascades = []
 
-  // Sync settings initially
+  // Sync settings initially (groups are fetched lazily on first dragstart to avoid waking SW on every page load)
   chrome.runtime.sendMessage({ type: 'PV_GET_SETTINGS' }, (res) => {
     if (chrome.runtime.lastError || !res) return
     dragDockEnabled = res.dragDockEnabled !== false
-  })
-
-  // Pre-warm group tree cache silently on page load so first drag is instant
-  chrome.runtime.sendMessage({ type: 'PV_GET_GROUPS' }, (res) => {
-    if (chrome.runtime.lastError || !res || !res.ok) return
-    if (Array.isArray(res.groups)) {
-      cachedGroupTree = res.groups
-      lastGroupTreeJson = JSON.stringify(res.groups)
-      lastGroupsFetchedAt = Date.now()
-    }
   })
 
   chrome.storage.onChanged.addListener((changes) => {
@@ -143,6 +136,11 @@
         background: rgba(0, 120, 212, 0.58);
         color: #ffffff;
         box-shadow: 0 0 18px rgba(96, 205, 255, 0.45);
+      }
+      .pv-dock-zone > *,
+      .pv-submenu-item > *,
+      .pv-submenu-item-left > * {
+        pointer-events: none;
       }
       .pv-dot {
         width: 8px;
@@ -407,6 +405,9 @@
     }
 
     if (img) {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth < 48 && img.naturalHeight < 48) {
+        return null
+      }
       const parentA = img.closest('a[href]')
       if (parentA) {
         const href = PrismVaultSiteRules.resolveAbsoluteUrl(parentA.getAttribute('href'), location.href)
@@ -456,6 +457,12 @@
   }
 
   function extractBestMediaFromDragEvent(e) {
+    const targetTag = e.target && e.target.tagName ? e.target.tagName : ''
+    if (targetTag !== 'IMG' && targetTag !== 'VIDEO' && targetTag !== 'CANVAS') {
+      const selText = window.getSelection ? String(window.getSelection()).trim() : ''
+      if (selText.length > 0) return null
+    }
+
     // 1. Direct target check
     const direct = extractMediaFromSingleNode(e.target)
     if (direct) return direct
@@ -940,6 +947,8 @@
 
   function extractBilibiliDashFromScripts() {
     if (!location.hostname.toLowerCase().includes('bilibili.com')) return []
+    // Skip stale initial SSR __playinfo__ after Bilibili SPA switches to another BV video
+    if (location.pathname !== initialPagePathname) return []
     const results = []
     try {
       for (const script of document.scripts) {
@@ -1076,6 +1085,8 @@
       const mediaKind = extra.mediaKind || up.mediaKind
       items.push({
         url: up.url,
+        rawUrl,
+        fallbackUrls: Array.isArray(up.fallbackUrls) ? up.fallbackUrls : [],
         previewUrl: rawUrl,
         mediaKind,
         isHls: Boolean(up.isHls),
@@ -1144,21 +1155,41 @@
       }
     }
 
-    // 3. Meaningful <canvas> elements (AI generators, Web readers, graphic editors)
+    // 3. Meaningful <canvas> elements (lightweight <=240px preview + WeakRef on-demand full PNG export)
+    scannedCanvasRefs.clear()
     const canvases = document.querySelectorAll('canvas')
     let canvasCount = 0
+    let thumbCanvas = null
     for (const c of canvases) {
       if (canvasCount >= 16) break
       if (c.width < 160 || c.height < 160) continue
       try {
-        const dataUrl = c.toDataURL('image/png')
-        if (dataUrl && dataUrl.length > 512) {
+        if (!thumbCanvas) thumbCanvas = document.createElement('canvas')
+        const scale = Math.min(1, 240 / Math.max(c.width, c.height))
+        const tw = Math.max(1, Math.round(c.width * scale))
+        const th = Math.max(1, Math.round(c.height * scale))
+        thumbCanvas.width = tw
+        thumbCanvas.height = th
+        const tctx = thumbCanvas.getContext('2d')
+        if (!tctx) continue
+        tctx.clearRect(0, 0, tw, th)
+        tctx.drawImage(c, 0, 0, tw, th)
+        const previewDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72)
+        if (previewDataUrl && previewDataUrl.length > 128) {
           canvasCount++
-          pushCandidate(dataUrl, {
+          const canvasId = `pv-canvas://${++canvasRefSeq}`
+          scannedCanvasRefs.set(canvasId, typeof WeakRef !== 'undefined' ? new WeakRef(c) : { deref: () => c })
+          items.push({
+            url: canvasId,
+            previewUrl: previewDataUrl,
             mediaKind: 'image',
+            isHls: false,
+            isCanvas: true,
+            upgraded: false,
             siteTag: 'Canvas',
             width: c.width,
             height: c.height,
+            alt: '',
             fileName: `Canvas_${c.width}x${c.height}_${canvasCount}.png`
           })
         }
@@ -1168,13 +1199,14 @@
     }
 
     // 4. Fast CSS background-image scan:
-    //    Pass A: ALL inline [style*="url("] elements (covers arbitrarily deep infinite-scroll feeds at O(k) cost!)
+    //    Pass A: ALL inline [style*="url("] elements reading style.backgroundImage (ignores cursor/mask URLs!)
     const checkedNodes = new Set()
     const inlineBgNodes = document.querySelectorAll('[style*="url("]')
     for (const node of inlineBgNodes) {
       checkedNodes.add(node)
-      const rawStyle = node.getAttribute('style') || ''
-      const m = /url\(["']?([^"')]+)["']?\)/.exec(rawStyle)
+      const bgStyle = node.style && node.style.backgroundImage ? node.style.backgroundImage : ''
+      if (!bgStyle || bgStyle === 'none' || !bgStyle.includes('url(')) continue
+      const m = /url\(["']?([^"')]+)["']?\)/.exec(bgStyle)
       if (!m || !m[1]) continue
       const abs = PrismVaultSiteRules.resolveAbsoluteUrl(m[1], location.href)
       if (!abs || !/^https?:\/\//i.test(abs)) continue
@@ -1329,6 +1361,21 @@
     if (msg.type === 'PV_BEGIN_REGION_SELECT') {
       startRegionSelection(msg.groupId)
       sendResponse({ ok: true })
+      return false
+    }
+    if (msg.type === 'PV_EXPORT_CANVAS' && msg.canvasId) {
+      try {
+        const ref = scannedCanvasRefs.get(msg.canvasId)
+        const canvas = ref ? ref.deref() : null
+        if (!canvas) {
+          sendResponse({ ok: false })
+          return false
+        }
+        const dataUrl = canvas.toDataURL('image/png')
+        sendResponse({ ok: Boolean(dataUrl && dataUrl.length > 128), dataUrl })
+      } catch {
+        sendResponse({ ok: false })
+      }
       return false
     }
     if (msg.type === 'PV_READ_BLOB_URL' && msg.url) {

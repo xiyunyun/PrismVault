@@ -188,6 +188,12 @@ export const CompareView: React.FC = () => {
     return () => rootEl.removeEventListener('wheel', onWheel)
   }, [syncModeActive, activeItemId, items, mode, scale])
 
+  useEffect(() => {
+    if (compareAssetIds.length > 0 && items.length < 2) {
+      closeCompare()
+    }
+  }, [compareAssetIds.length, items.length, closeCompare])
+
   if (items.length < 2) return null
 
   // protocol.ts transparently serves cached 2560px high-res WebP for PSD/PSB/TIFF via getFileMediaUrl

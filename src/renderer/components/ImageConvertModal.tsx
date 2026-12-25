@@ -140,6 +140,8 @@ export const ImageConvertModal: React.FC = () => {
       onClick={() => !converting && closeImageConvert()}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl rounded-xl border shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
         style={{

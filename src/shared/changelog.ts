@@ -11,6 +11,18 @@ export interface VersionChangelogEntry {
  * Always available offline without waiting for network requests.
  */
 export const VERSION_CHANGELOGS: Record<string, VersionChangelogEntry> = {
+  '1.1.0': {
+    version: '1.1.0',
+    title: '安装包大幅瘦身、全链路性能提速、浏览器采集扩展满血升级与高频快捷键体验打磨',
+    date: '2026-12-25',
+    notes: [
+      '- **安装包大幅瘦身与冷启动提速**：清理 9 个纯前端及已内联依赖、排除 `ag-psd` 缓存与源码目录并精简 52 个冗余语言包（保留 `zh-CN` / `en-US` / `zh-TW`）；延后启动目录监听、桥接服务与自动扫描，按需懒加载 `ag-psd` 与 `music-metadata`；`Alt + Space` 极速搜图浮窗独立入口分包，内嵌预览、对比与各重型弹窗全面改为 `React.lazy` 按需加载。',
+      '- **核心稳定性、安全性与防误触修复**：修复「我的收藏」视图取消收藏导致的白屏锁死、深度滚动分页失效与 3D 模型显存泄漏；SQLite 引入 `PRAGMA user_version` 门控与 `busy_timeout`，杜绝同名虚拟分组被启动回填误改；修复批量移入回收站 `stderr` 4KB 死锁与异步 `EPIPE` 崩溃；主窗口与搜图浮窗开启 `sandbox: true` 并收紧生产 `file://` 导航与缩略图路径校验；危险确认弹窗默认聚焦「取消」且禁回车误触，图片覆盖原图前新增危险二次确认，清理重复文件/迁移期间禁止误关弹窗。',
+      '- **数据层与重型媒体引擎全面加速**：新增 `AppSettings` 内存缓存、SQLite 复合索引与顶层递归 CTE，大幅提速目录迁移、分组预览图与颜色/名称排序；协议层改轻量路由并按需失效缓存；目录监听升级为 4 并发队列与引用计数抑制，扫描与重名输出防并发覆写；数据库备份改用 `VACUUM INTO` 原子备份；CAD 线程池增加 75 秒空闲释放 WASM 内存，PSD 合成消除中间 PNG 编解码，FFmpeg 缓存 `libwebp` 探测并限制竖屏缩略图高度，Eagle 迁移升级为 4 并发批量事务。',
+      '- **浏览器采集扩展与本地桥接满血升级**：保留 `rawUrl` 与候选回退链修复 Pixiv / ArtStation / Pinterest / X / 微博二次升级 404；MV3 `chrome.storage.session` 持久化防休眠丢数据，B 站 SPA 切集自动清理旧流，`srcset` 逗号安全解析；新增 `declarativeNetRequest` 防盗链规则解决弹窗裂图；支持目标域 Cookie 隔离、无感安全校验（禁回环 SSRF、FFmpeg 头清洗与协议白名单、安全扩展名白名单）、跨盘同盘零双写、断连回收孤儿 FFmpeg 与 `39876–39880` 端口自动顺延；支持分组懒获取、`groupsVersion` 防右键菜单风暴、`<canvas>` 按需全尺寸导出与批量导入取消/失败项一键重试。',
+      '- **前端流畅度、高频快捷键与 4K 体验打磨**：`VideoCompareView` 消除 10Hz 全树重绘与键盘重绑并在卸载时主动释放多路解码器；核心栏位全面 `React.memo` 并隔离进度与选区订阅；补齐 `Ctrl + F` 搜索（框内 `Esc` 清空/失焦）、`Enter` 预览、`↑ ↓ ← →` 画布导航、`R / Shift + R` 旋转与 `Delete` 移至回收站；新增画布底部紧凑多选快捷操作条；外观滑块即时预览并 180ms 防抖保存，记忆左右栏宽，卡片底栏高度按 4K 字号等比自适应，云更新支持启动自动清理旧版已安装更新包与官方域名白名单校验。'
+    ].join('\n')
+  },
   '1.0.0': {
     version: '1.0.0',
     title: '官方浏览器采集扩展（Edge / Chrome）、多图/视频宫格对比、图片改尺寸、自定义全局背景与批量删除提速',

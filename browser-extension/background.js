@@ -8,15 +8,124 @@ const DEFAULT_SETTINGS = {
   minSizeFilter: 120
 }
 
+const PORT_FALLBACK_RANGE = [39876, 39877, 39878, 39879, 39880]
+
 // Per-tab sniffed network media (videos, HLS m3u8, GIFs)
 const sniffedMediaByTab = new Map()
-// Per-tab Bilibili DASH stream collector: { videoUrl, videoQuality, audioUrl, audioBitrate }
+// Per-tab Bilibili DASH stream collector: { videoUrl, videoTrackId, audioUrl, audioTrackId, updatedAt }
 const sniffedBiliDashByTab = new Map()
-const MAX_SNIFFED_PER_TAB = 60
+// Track origin+pathname per tab so SPA pushState transitions clear stale media immediately
+const tabPathByTab = new Map()
+const MAX_SNIFFED_PER_TAB = 50
 
 // Group tree cache for hierarchical context menus
 let cachedGroupTree = []
 let cachedFlatGroups = []
+let lastBuiltGroupsVersion = ''
+let hasBuiltMenus = false
+
+// Active cancellable batch import state (persisted to chrome.storage.session)
+let activeBatchJob = null
+let sessionHydratePromise = null
+let sessionPersistTimer = null
+
+function getOriginAndPath(rawUrl) {
+  try {
+    const u = new URL(rawUrl)
+    return `${u.origin}${u.pathname}`
+  } catch {
+    return ''
+  }
+}
+
+function schedulePersistSession() {
+  if (!chrome.storage || !chrome.storage.session) return
+  if (sessionPersistTimer) clearTimeout(sessionPersistTimer)
+  sessionPersistTimer = setTimeout(() => {
+    sessionPersistTimer = null
+    const sniffedObj = {}
+    for (const [tid, list] of sniffedMediaByTab.entries()) {
+      if (Array.isArray(list) && list.length > 0) {
+        sniffedObj[String(tid)] = list.slice(0, MAX_SNIFFED_PER_TAB)
+      }
+    }
+    const dashObj = {}
+    for (const [tid, entry] of sniffedBiliDashByTab.entries()) {
+      if (entry && entry.videoUrl) {
+        dashObj[String(tid)] = entry
+      }
+    }
+    chrome.storage.session
+      .set({
+        pv_sniffed: sniffedObj,
+        pv_bili_dash: dashObj,
+        pv_groups_cache: {
+          groups: cachedGroupTree,
+          flatGroups: cachedFlatGroups,
+          version: lastBuiltGroupsVersion
+        }
+      })
+      .catch(() => undefined)
+  }, 300)
+}
+
+function persistBatchState(snapshot) {
+  if (!chrome.storage || !chrome.storage.session) return
+  chrome.storage.session.set({ pv_batch_state: snapshot }).catch(() => undefined)
+}
+
+function ensureHydrated() {
+  if (sessionHydratePromise) return sessionHydratePromise
+  sessionHydratePromise = (async () => {
+    if (!chrome.storage || !chrome.storage.session) return
+    try {
+      const data = await chrome.storage.session.get(['pv_sniffed', 'pv_bili_dash', 'pv_groups_cache'])
+      const openTabs = await chrome.tabs.query({}).catch(() => [])
+      const aliveIds = new Set(openTabs.map((t) => t.id).filter((id) => typeof id === 'number'))
+
+      if (data.pv_sniffed && typeof data.pv_sniffed === 'object') {
+        let pruned = false
+        for (const [k, v] of Object.entries(data.pv_sniffed)) {
+          const tid = Number(k)
+          if (Number.isFinite(tid) && (aliveIds.size === 0 || aliveIds.has(tid)) && Array.isArray(v)) {
+            if (!sniffedMediaByTab.has(tid)) sniffedMediaByTab.set(tid, v.slice(0, MAX_SNIFFED_PER_TAB))
+          } else {
+            pruned = true
+          }
+        }
+        if (pruned) schedulePersistSession()
+      }
+
+      if (data.pv_bili_dash && typeof data.pv_bili_dash === 'object') {
+        for (const [k, v] of Object.entries(data.pv_bili_dash)) {
+          const tid = Number(k)
+          if (Number.isFinite(tid) && (aliveIds.size === 0 || aliveIds.has(tid)) && v && v.videoUrl) {
+            if (!sniffedBiliDashByTab.has(tid)) sniffedBiliDashByTab.set(tid, v)
+          }
+        }
+      }
+
+      if (data.pv_groups_cache && Array.isArray(data.pv_groups_cache.groups) && cachedGroupTree.length === 0) {
+        cachedGroupTree = data.pv_groups_cache.groups
+        cachedFlatGroups = Array.isArray(data.pv_groups_cache.flatGroups) ? data.pv_groups_cache.flatGroups : []
+        lastBuiltGroupsVersion = data.pv_groups_cache.version || ''
+      }
+    } catch {
+      // ignore session storage errors
+    }
+  })()
+  return sessionHydratePromise
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...options, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 async function getSettings() {
   try {
@@ -49,71 +158,95 @@ function encodeMetaHeader(obj) {
   return btoa(binary)
 }
 
-// Collect cookies strictly for forwarding to localhost PrismVault (127.0.0.1) so logged-in sites work
-async function getCookieHeaderForUrls(urls) {
+// Collect cookies strictly for the single target download URL (prevents cross-domain cookie leakage)
+async function getCookieHeaderForUrl(targetUrl, storeId) {
   if (!chrome.cookies || typeof chrome.cookies.getAll !== 'function') return ''
-  const map = new Map()
-  for (const raw of urls) {
-    if (!raw || !/^https?:\/\//i.test(raw)) continue
-    try {
-      const list = await chrome.cookies.getAll({ url: raw })
-      for (const c of list) {
-        if (c.name && !map.has(c.name)) {
-          map.set(c.name, c.value)
-        }
+  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) return ''
+  try {
+    const query = storeId ? { url: targetUrl, storeId } : { url: targetUrl }
+    const list = await chrome.cookies.getAll(query)
+    if (!Array.isArray(list) || list.length === 0) return ''
+    const map = new Map()
+    for (const c of list) {
+      if (c.name && !map.has(c.name)) {
+        map.set(c.name, c.value)
       }
-    } catch {
-      // ignore invalid URLs
     }
+    if (map.size === 0) return ''
+    return Array.from(map.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ')
+  } catch {
+    return ''
   }
-  if (map.size === 0) return ''
-  return Array.from(map.entries())
-    .map(([k, v]) => `${k}=${v}`)
-    .join('; ')
+}
+
+async function probeSinglePort(port, timeoutMs = 1500) {
+  const base = getApiBase(port)
+  try {
+    const resp = await fetchWithTimeout(
+      `${base}/api/ping`,
+      {
+        method: 'GET',
+        headers: { 'X-PrismVault-Client': 'browser-extension/1.0.0' }
+      },
+      timeoutMs
+    )
+    if (!resp.ok) return { ok: false, port, error: `HTTP ${resp.status}` }
+    const data = await resp.json()
+    return { ok: Boolean(data.ok), ...data, port: data.port || port }
+  } catch {
+    return { ok: false, port, error: '未检测到 PrismVault，请确认软件正在运行' }
+  }
 }
 
 async function pingPrismVault(portOverride) {
   const settings = await getSettings()
-  const base = getApiBase(portOverride || settings.port)
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 2200)
-  try {
-    const resp = await fetch(`${base}/api/ping`, {
-      method: 'GET',
-      headers: { 'X-PrismVault-Client': 'browser-extension/1.0.0' },
-      signal: controller.signal
-    })
-    if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` }
-    const data = await resp.json()
-    return { ok: Boolean(data.ok), ...data }
-  } catch {
-    return { ok: false, error: '未检测到 PrismVault，请确认软件正在运行' }
-  } finally {
-    clearTimeout(timer)
+  const primaryPort = Number(portOverride || settings.port || DEFAULT_SETTINGS.port)
+  const first = await probeSinglePort(primaryPort, 1800)
+  if (first.ok || portOverride) {
+    return first
   }
+
+  // If using default fallback port pool, quickly probe sibling ports 39876-39880
+  if (PORT_FALLBACK_RANGE.includes(primaryPort)) {
+    const siblings = PORT_FALLBACK_RANGE.filter((p) => p !== primaryPort)
+    const results = await Promise.all(siblings.map((p) => probeSinglePort(p, 1200)))
+    const hit = results.find((r) => r.ok)
+    if (hit) {
+      await saveSettings({ port: hit.port })
+      return hit
+    }
+  }
+  return first
 }
 
 async function fetchPrismVaultGroups(portOverride) {
+  await ensureHydrated()
   const settings = await getSettings()
   const base = getApiBase(portOverride || settings.port)
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 3000)
   try {
-    const resp = await fetch(`${base}/api/groups`, {
-      method: 'GET',
-      headers: { 'X-PrismVault-Client': 'browser-extension/1.0.0' },
-      signal: controller.signal
-    })
+    const resp = await fetchWithTimeout(
+      `${base}/api/groups`,
+      {
+        method: 'GET',
+        headers: { 'X-PrismVault-Client': 'browser-extension/1.0.0' }
+      },
+      3000
+    )
     if (!resp.ok) return { ok: false, groups: [], flatGroups: [], recentGroupIds: [], defaultGroupId: null }
     const data = await resp.json()
     cachedGroupTree = Array.isArray(data.groups) ? data.groups : []
     cachedFlatGroups = Array.isArray(data.flatGroups) ? data.flatGroups : []
-    rebuildContextMenus().catch(() => undefined)
+    const nextVersion = typeof data.groupsVersion === 'string' ? data.groupsVersion : JSON.stringify(cachedFlatGroups)
+    if (!hasBuiltMenus || nextVersion !== lastBuiltGroupsVersion) {
+      lastBuiltGroupsVersion = nextVersion
+      rebuildContextMenus().catch(() => undefined)
+    }
+    schedulePersistSession()
     return data
   } catch {
     return { ok: false, groups: [], flatGroups: [], recentGroupIds: [], defaultGroupId: null }
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -132,56 +265,72 @@ function inferFileNameFromUrl(url, fallbackBase) {
 
 async function uploadBlobToPrismVault(blob, meta, port) {
   const base = getApiBase(port)
-  const resp = await fetch(`${base}/api/import/upload`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': blob.type || meta.mimeType || 'application/octet-stream',
-      'X-PrismVault-Meta': encodeMetaHeader(meta),
-      'X-PrismVault-Client': 'browser-extension/1.0.0'
+  const resp = await fetchWithTimeout(
+    `${base}/api/import/upload`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': blob.type || meta.mimeType || 'application/octet-stream',
+        'X-PrismVault-Meta': encodeMetaHeader(meta),
+        'X-PrismVault-Client': 'browser-extension/1.0.0'
+      },
+      body: blob
     },
-    body: blob
-  })
+    120_000
+  )
   return resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))
 }
 
 async function sendUrlToPrismVault(payload, port) {
   const base = getApiBase(port)
-  const resp = await fetch(`${base}/api/import/url`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-PrismVault-Client': 'browser-extension/1.0.0'
-    },
-    body: JSON.stringify(payload)
-  })
-  return resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))
-}
-
-async function sendDashToPrismVault(payload, port) {
-  const base = getApiBase(port)
-  const resp = await fetch(`${base}/api/import/dash`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-PrismVault-Client': 'browser-extension/1.0.0'
-    },
-    body: JSON.stringify(payload)
-  })
-  return resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))
-}
-
-async function notifyBatchSummary(count, label, port) {
-  if (!count || count <= 0) return
-  const base = getApiBase(port)
-  try {
-    await fetch(`${base}/api/import/notify-batch`, {
+  const resp = await fetchWithTimeout(
+    `${base}/api/import/url`,
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-PrismVault-Client': 'browser-extension/1.0.0'
       },
-      body: JSON.stringify({ count, label })
-    })
+      body: JSON.stringify(payload)
+    },
+    180_000
+  )
+  return resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))
+}
+
+async function sendDashToPrismVault(payload, port) {
+  const base = getApiBase(port)
+  const resp = await fetchWithTimeout(
+    `${base}/api/import/dash`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-PrismVault-Client': 'browser-extension/1.0.0'
+      },
+      body: JSON.stringify(payload)
+    },
+    240_000
+  )
+  return resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))
+}
+
+async function notifyBatchSummary(count, label, port, duplicate = false) {
+  if (!count || count <= 0) return
+  const base = getApiBase(port)
+  try {
+    await fetchWithTimeout(
+      `${base}/api/import/notify-batch`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-PrismVault-Client': 'browser-extension/1.0.0'
+        },
+        body: JSON.stringify({ count, label, duplicate })
+      },
+      5000
+    )
   } catch {
     // ignore
   }
@@ -221,16 +370,39 @@ async function resolveBlobUrlViaTab(tabId, blobUrl) {
   return null
 }
 
+async function exportCanvasViaTab(tabId, canvasId) {
+  if (!tabId || tabId < 0) return null
+  try {
+    const res = await chrome.tabs.sendMessage(tabId, { type: 'PV_EXPORT_CANVAS', canvasId })
+    if (res && res.ok && res.dataUrl) return res.dataUrl
+  } catch {
+    // ignore
+  }
+  return null
+}
+
+async function resolveCookieStoreId(req) {
+  if (req.cookieStoreId) return req.cookieStoreId
+  if (!req.tabId || req.tabId < 0) return undefined
+  try {
+    const tab = await chrome.tabs.get(req.tabId)
+    return tab?.cookieStoreId
+  } catch {
+    return undefined
+  }
+}
+
 async function importSingleMedia(req) {
   const settings = await getSettings()
   const port = settings.port
   const targetGroupId = req.groupId !== undefined ? req.groupId : settings.selectedGroupId
   const silent = Boolean(req.silent)
+  const storeId = await resolveCookieStoreId(req)
 
   // 1. Handle Bilibili / DASH separated video+audio streams -> FFmpeg lossless mux on desktop
   if (req.isDash && req.url) {
     try {
-      const cookie = await getCookieHeaderForUrls([req.url, req.audioUrl, req.sourceUrl, 'https://www.bilibili.com/'])
+      const cookie = await getCookieHeaderForUrl(req.url, storeId)
       return await sendDashToPrismVault(
         {
           videoUrl: req.url,
@@ -252,9 +424,15 @@ async function importSingleMedia(req) {
     }
   }
 
-  // 2. Resolve blob: URLs via originating tab's content script (same-origin fetch)
+  // 2. Resolve blob: URLs or on-demand pv-canvas:// refs via originating tab's content script
   let effectiveUrl = req.url || ''
-  if (effectiveUrl.startsWith('blob:') && req.tabId) {
+  if (effectiveUrl.startsWith('pv-canvas://') && req.tabId) {
+    const dataUrl = await exportCanvasViaTab(req.tabId, effectiveUrl)
+    if (!dataUrl) {
+      return { ok: false, error: 'Canvas 画布已释放或页面已刷新，请重新嗅探' }
+    }
+    effectiveUrl = dataUrl
+  } else if (effectiveUrl.startsWith('blob:') && req.tabId) {
     const dataUrl = await resolveBlobUrlViaTab(req.tabId, effectiveUrl)
     if (!dataUrl) {
       return { ok: false, error: '无法读取页面内的临时 Blob 资源（可能已过期）' }
@@ -285,20 +463,32 @@ async function importSingleMedia(req) {
     }
   }
 
-  const upgraded = PrismVaultSiteRules.upgradeMediaUrl(effectiveUrl, req.sourceUrl || req.referer)
+  // Avoid double-upgrading URLs that were already upgraded during DOM scanning (fixes Pixiv/ArtStation/etc. 404)
+  const upgradeInput = req.rawUrl || effectiveUrl
+  const upgraded = PrismVaultSiteRules.upgradeMediaUrl(upgradeInput, req.sourceUrl || req.referer)
   const isVideo = req.mediaKind === 'video' || upgraded.mediaKind === 'video' || upgraded.isHls
   const fileName = req.fileName || inferFileNameFromUrl(upgraded.url, req.pageTitle?.slice(0, 40))
-  const fallbackUrls = Array.isArray(upgraded.fallbackUrls) ? upgraded.fallbackUrls : []
+
+  const fallbackUrls = []
+  const pushFallback = (u) => {
+    if (u && /^https?:\/\//i.test(u) && u !== upgraded.url && !fallbackUrls.includes(u)) {
+      fallbackUrls.push(u)
+    }
+  }
+  if (Array.isArray(upgraded.fallbackUrls)) upgraded.fallbackUrls.forEach(pushFallback)
+  if (Array.isArray(req.fallbackUrls)) req.fallbackUrls.forEach(pushFallback)
+  pushFallback(effectiveUrl)
+  pushFallback(req.rawUrl)
 
   // 4. Videos, HLS streams, or strict-Referer sites (Pixiv / Weibo / Bilibili / Xiaohongshu)
-  // go straight through PrismVault's desktop downloader with Cookie + Referer + OS proxy + multi-fallback chain!
+  // go straight through PrismVault's desktop downloader with target-domain Cookie + Referer + multi-fallback chain!
   if (isVideo || upgraded.isHls || upgraded.preferDesktopDownload) {
     try {
-      const cookie = await getCookieHeaderForUrls([upgraded.url, upgraded.referer, req.sourceUrl])
+      const cookie = await getCookieHeaderForUrl(upgraded.url, storeId)
       const desktopRes = await sendUrlToPrismVault(
         {
           url: upgraded.url,
-          fallbackUrl: upgraded.fallbackUrl !== upgraded.url ? upgraded.fallbackUrl : undefined,
+          fallbackUrl: fallbackUrls[0] || undefined,
           fallbackUrls,
           referer: upgraded.referer || req.sourceUrl,
           userAgent: navigator.userAgent,
@@ -343,7 +533,7 @@ async function importSingleMedia(req) {
   }
 
   // 5. Standard images & GIFs: fetch in Service Worker (with browser cookies & multi-fallback chain),
-  // then stream binary directly to PrismVault; fall back to desktop downloader with Cookie if needed.
+  // then stream binary directly to PrismVault; fall back to desktop downloader with target-domain Cookie if needed.
   try {
     const candidates = [upgraded.url, ...fallbackUrls]
     let blob = null
@@ -366,11 +556,11 @@ async function importSingleMedia(req) {
         port
       )
     }
-    const cookie = await getCookieHeaderForUrls([upgraded.url, upgraded.referer, req.sourceUrl])
+    const cookie = await getCookieHeaderForUrl(upgraded.url, storeId)
     return await sendUrlToPrismVault(
       {
         url: upgraded.url,
-        fallbackUrl: upgraded.fallbackUrl !== upgraded.url ? upgraded.fallbackUrl : undefined,
+        fallbackUrl: fallbackUrls[0] || undefined,
         fallbackUrls,
         referer: upgraded.referer || req.sourceUrl,
         userAgent: navigator.userAgent,
@@ -389,36 +579,57 @@ async function importSingleMedia(req) {
   }
 }
 
-async function importBatchMedia(items, groupId, pageTitle, sourceUrl, tabId) {
+async function importBatchMedia(items, groupId, pageTitle, sourceUrl, tabId, cookieStoreId) {
   const settings = await getSettings()
   const total = items.length
-  let done = 0
-  let imported = 0
-  let duplicates = 0
-  const failed = []
+  const job = {
+    running: true,
+    cancelled: false,
+    done: 0,
+    total,
+    imported: 0,
+    duplicates: 0,
+    failed: [],
+    startedAt: Date.now()
+  }
+  activeBatchJob = job
+
+  const buildSnapshot = () => ({
+    running: job.running,
+    cancelled: job.cancelled,
+    done: job.done,
+    total: job.total,
+    imported: job.imported,
+    duplicates: job.duplicates,
+    failed: job.failed,
+    failedCount: job.failed.length,
+    startedAt: job.startedAt
+  })
 
   const emitProgress = () => {
+    const snap = buildSnapshot()
+    persistBatchState(snap)
     chrome.runtime
       .sendMessage({
         type: 'PV_BATCH_PROGRESS',
-        done,
-        total,
-        imported,
-        duplicates,
-        failedCount: failed.length
+        ...snap
       })
       .catch(() => undefined)
   }
+
+  emitProgress()
 
   const concurrency = Math.min(3, Math.max(1, total))
   let cursor = 0
 
   const worker = async () => {
-    while (cursor < total) {
+    while (cursor < total && !job.cancelled) {
       const idx = cursor++
       const it = items[idx]
       const res = await importSingleMedia({
         url: it.url,
+        rawUrl: it.rawUrl,
+        fallbackUrls: it.fallbackUrls,
         audioUrl: it.audioUrl,
         isDash: Boolean(it.isDash),
         mediaKind: it.mediaKind,
@@ -427,36 +638,50 @@ async function importBatchMedia(items, groupId, pageTitle, sourceUrl, tabId) {
         pageTitle,
         sourceUrl,
         tabId,
+        cookieStoreId,
         silent: true
       })
       if (res && res.ok) {
-        if (res.duplicate) duplicates++
-        else imported++
+        if (res.duplicate) job.duplicates++
+        else job.imported++
       } else {
-        failed.push({ url: it.url, error: res?.error || '导入失败' })
+        job.failed.push({ url: it.url, error: res?.error || '导入失败' })
       }
-      done++
+      job.done++
       emitProgress()
     }
   }
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()))
 
+  job.running = false
+  emitProgress()
+
   // Trigger ONE single refresh + summary Toast inside PrismVault desktop!
-  const successTotal = imported + duplicates
+  const successTotal = job.imported + job.duplicates
   if (successTotal > 0) {
     const parts = []
-    if (imported > 0) parts.push(`新增 ${imported} 项`)
-    if (duplicates > 0) parts.push(`去重同步 ${duplicates} 项`)
-    await notifyBatchSummary(successTotal, `批量采集 ${parts.join('，')}`, settings.port)
+    if (job.imported > 0) parts.push(`新增 ${job.imported} 项`)
+    if (job.duplicates > 0) parts.push(`去重同步 ${job.duplicates} 项`)
+    await notifyBatchSummary(
+      successTotal,
+      `批量采集 ${parts.join('，')}`,
+      settings.port,
+      job.imported === 0 && job.duplicates > 0
+    )
   }
 
-  return {
+  const finalRes = {
     ok: successTotal > 0,
-    imported,
-    duplicates,
-    failed
+    cancelled: job.cancelled,
+    imported: job.imported,
+    duplicates: job.duplicates,
+    failed: job.failed
   }
+  if (activeBatchJob === job) {
+    activeBatchJob = null
+  }
+  return finalRes
 }
 
 async function notifyTabToast(tabId, text, tone = 'info') {
@@ -605,97 +830,129 @@ chrome.webRequest.onBeforeRequest.addListener(
     if (details.tabId < 0 || !details.url || !/^https?:\/\//i.test(details.url)) return
     const url = details.url
 
-    // 1. Bilibili DASH .m4s collector
-    if (recordBilibiliDashSegment(details.tabId, url)) return
-
-    const isHls = /\.m3u8(\?|$)/i.test(url)
-    const isVideo = /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url) || details.type === 'media'
-    const isGif = /\.gif(\?|$)/i.test(url)
-    if (!isHls && !isVideo && !isGif) return
-    if (/\.ts(\?|$)/i.test(url) || /\.m4s(\?|$)/i.test(url)) return
-
-    let list = sniffedMediaByTab.get(details.tabId)
-    if (!list) {
-      list = []
-      sniffedMediaByTab.set(details.tabId, list)
-    }
-
-    // 2. Smart X/Twitter multi-variant HLS/MP4 deduplication (keep highest resolution per tweet video ID)
-    const tw = parseTwitterVideoKey(url)
-    if (tw) {
-      const existingIdx = list.findIndex((x) => x.videoKey === tw.videoKey)
-      const qualityLabel = tw.height > 0 ? `${Math.min(tw.width, tw.height)}P` : isHls ? 'M3U8' : 'MP4'
-      if (existingIdx >= 0) {
-        const cur = list[existingIdx]
-        // Prefer direct MP4 or higher resolution variant over lower-res or master playlist
-        const curScore = (cur.isHls ? 0 : 1e9) + (cur.width || 0) * (cur.height || 0)
-        const nextScore = (isHls ? 0 : 1e9) + tw.pixels
-        if (nextScore > curScore) {
-          list[existingIdx] = {
-            ...cur,
-            url,
-            isHls,
-            width: tw.width || cur.width,
-            height: tw.height || cur.height,
-            qualityLabel,
-            capturedAt: Date.now()
-          }
-        }
+    const handleRecord = () => {
+      // 1. Bilibili DASH .m4s collector
+      if (recordBilibiliDashSegment(details.tabId, url)) {
+        schedulePersistSession()
         return
       }
+
+      const isHls = /\.m3u8(\?|$)/i.test(url)
+      const isVideo = /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url) || details.type === 'media'
+      const isGif = /\.gif(\?|$)/i.test(url)
+      if (!isHls && !isVideo && !isGif) return
+      if (/\.ts(\?|$)/i.test(url) || /\.m4s(\?|$)/i.test(url)) return
+
+      let list = sniffedMediaByTab.get(details.tabId)
+      if (!list) {
+        list = []
+        sniffedMediaByTab.set(details.tabId, list)
+      }
+
+      // 2. Smart X/Twitter multi-variant HLS/MP4 deduplication (keep highest resolution per tweet video ID)
+      const tw = parseTwitterVideoKey(url)
+      if (tw) {
+        const existingIdx = list.findIndex((x) => x.videoKey === tw.videoKey)
+        const qualityLabel = tw.height > 0 ? `${Math.min(tw.width, tw.height)}P` : isHls ? 'M3U8' : 'MP4'
+        if (existingIdx >= 0) {
+          const cur = list[existingIdx]
+          const curScore = (cur.isHls ? 0 : 1e9) + (cur.width || 0) * (cur.height || 0)
+          const nextScore = (isHls ? 0 : 1e9) + tw.pixels
+          if (nextScore > curScore) {
+            list[existingIdx] = {
+              ...cur,
+              url,
+              isHls,
+              width: tw.width || cur.width,
+              height: tw.height || cur.height,
+              qualityLabel,
+              capturedAt: Date.now()
+            }
+            schedulePersistSession()
+          }
+          return
+        }
+        list.unshift({
+          url,
+          videoKey: tw.videoKey,
+          mediaKind: 'video',
+          isHls,
+          source: 'network',
+          width: tw.width,
+          height: tw.height,
+          qualityLabel,
+          siteTag: 'X/Twitter',
+          capturedAt: Date.now()
+        })
+        if (list.length > MAX_SNIFFED_PER_TAB) list.length = MAX_SNIFFED_PER_TAB
+        schedulePersistSession()
+        return
+      }
+
+      if (list.some((x) => x.url === url)) return
+
       list.unshift({
         url,
-        videoKey: tw.videoKey,
-        mediaKind: 'video',
+        mediaKind: isHls || isVideo ? 'video' : 'gif',
         isHls,
         source: 'network',
-        width: tw.width,
-        height: tw.height,
-        qualityLabel,
-        siteTag: 'X/Twitter',
+        width: 0,
+        height: 0,
         capturedAt: Date.now()
       })
-      if (list.length > MAX_SNIFFED_PER_TAB) list.length = MAX_SNIFFED_PER_TAB
-      return
+      if (list.length > MAX_SNIFFED_PER_TAB) {
+        list.length = MAX_SNIFFED_PER_TAB
+      }
+      schedulePersistSession()
     }
 
-    if (list.some((x) => x.url === url)) return
-
-    list.unshift({
-      url,
-      mediaKind: isHls || isVideo ? 'video' : 'gif',
-      isHls,
-      source: 'network',
-      width: 0,
-      height: 0,
-      capturedAt: Date.now()
-    })
-    if (list.length > MAX_SNIFFED_PER_TAB) {
-      list.length = MAX_SNIFFED_PER_TAB
+    if (sessionHydratePromise) {
+      sessionHydratePromise.then(handleRecord)
+    } else {
+      ensureHydrated().then(handleRecord)
     }
   },
-  { urls: ['<all_urls>'] }
+  { urls: ['<all_urls>'], types: ['media', 'xmlhttprequest', 'other', 'image'] }
 )
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   sniffedMediaByTab.delete(tabId)
   sniffedBiliDashByTab.delete(tabId)
+  tabPathByTab.delete(tabId)
+  schedulePersistSession()
 })
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === 'loading' && changeInfo.url) {
+  let cleared = false
+  if (changeInfo.url) {
+    const nextPath = getOriginAndPath(changeInfo.url)
+    const prevPath = tabPathByTab.get(tabId)
+    if (nextPath && nextPath !== prevPath) {
+      tabPathByTab.set(tabId, nextPath)
+      sniffedMediaByTab.delete(tabId)
+      sniffedBiliDashByTab.delete(tabId)
+      cleared = true
+    }
+  }
+  if (!cleared && changeInfo.status === 'loading' && changeInfo.url) {
     sniffedMediaByTab.delete(tabId)
     sniffedBiliDashByTab.delete(tabId)
+    cleared = true
   }
+  if (cleared) schedulePersistSession()
 })
 
 // ===================== Hierarchical Multi-Level Context Menus =====================
 
 let rebuildingMenus = false
+let pendingMenuRebuild = false
 const MAX_MENU_ITEMS_TOTAL = 80
 
 async function rebuildContextMenus() {
-  if (rebuildingMenus) return
+  if (rebuildingMenus) {
+    pendingMenuRebuild = true
+    return
+  }
   rebuildingMenus = true
   try {
     await chrome.contextMenus.removeAll()
@@ -772,7 +1029,12 @@ async function rebuildContextMenus() {
   } catch {
     // ignore duplicate creation race
   } finally {
+    hasBuiltMenus = true
     rebuildingMenus = false
+    if (pendingMenuRebuild) {
+      pendingMenuRebuild = false
+      rebuildContextMenus().catch(() => undefined)
+    }
   }
 }
 
@@ -787,6 +1049,7 @@ chrome.runtime.onStartup.addListener(() => {
 })
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  await ensureHydrated()
   if (!tab || !tab.id) return
 
   if (info.menuItemId === 'pv-capture-visible') {
@@ -826,7 +1089,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       sourceUrl: info.pageUrl || tab.url,
       pageTitle: tab.title,
       groupId: explicitGroupId,
-      tabId: tab.id
+      tabId: tab.id,
+      cookieStoreId: tab.cookieStoreId
     })
     if (res.ok) {
       const targetName =
@@ -852,6 +1116,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false
 
   ;(async () => {
+    await ensureHydrated()
     switch (msg.type) {
       case 'PV_GET_SETTINGS': {
         sendResponse(await getSettings())
@@ -873,9 +1138,48 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'PV_FOCUS_APP': {
         const settings = await getSettings()
         try {
-          await fetch(`${getApiBase(settings.port)}/api/focus`, { method: 'POST' })
+          await fetchWithTimeout(
+            `${getApiBase(settings.port)}/api/focus`,
+            {
+              method: 'POST',
+              headers: { 'X-PrismVault-Client': 'browser-extension/1.0.0' }
+            },
+            3000
+          )
           sendResponse({ ok: true })
         } catch {
+          sendResponse({ ok: false })
+        }
+        return
+      }
+      case 'PV_GET_BATCH_STATE': {
+        if (activeBatchJob) {
+          sendResponse({
+            running: activeBatchJob.running,
+            cancelled: activeBatchJob.cancelled,
+            done: activeBatchJob.done,
+            total: activeBatchJob.total,
+            imported: activeBatchJob.imported,
+            duplicates: activeBatchJob.duplicates,
+            failed: activeBatchJob.failed,
+            failedCount: activeBatchJob.failed.length,
+            startedAt: activeBatchJob.startedAt
+          })
+          return
+        }
+        try {
+          const data = await chrome.storage.session?.get('pv_batch_state')
+          sendResponse(data?.pv_batch_state || { running: false })
+        } catch {
+          sendResponse({ running: false })
+        }
+        return
+      }
+      case 'PV_CANCEL_BATCH': {
+        if (activeBatchJob) {
+          activeBatchJob.cancelled = true
+          sendResponse({ ok: true })
+        } else {
           sendResponse({ ok: false })
         }
         return
@@ -884,6 +1188,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const payload = { ...(msg.payload || {}) }
         if (payload.tabId == null && sender.tab?.id) {
           payload.tabId = sender.tab.id
+        }
+        if (payload.cookieStoreId == null && sender.tab?.cookieStoreId) {
+          payload.cookieStoreId = sender.tab.cookieStoreId
         }
         const res = await importSingleMedia(payload)
         if (res.ok) {
@@ -898,7 +1205,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           msg.groupId,
           msg.pageTitle,
           msg.sourceUrl,
-          msg.tabId
+          msg.tabId,
+          msg.cookieStoreId || sender.tab?.cookieStoreId
         )
         if (res.ok) {
           fetchPrismVaultGroups().catch(() => undefined)
@@ -965,6 +1273,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const up = PrismVaultSiteRules.upgradeMediaUrl(s.url, pageUrl)
             merged.unshift({
               url: up.url,
+              rawUrl: s.url,
+              fallbackUrls: Array.isArray(up.fallbackUrls) ? up.fallbackUrls : [],
               previewUrl: s.url,
               mediaKind: s.mediaKind,
               isHls: Boolean(s.isHls),

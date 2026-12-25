@@ -1,6 +1,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { pathToFileURL } from 'url'
 import {
   app,
   BrowserWindow,
@@ -14,8 +15,8 @@ import {
   shell,
   Tray
 } from 'electron'
-import { closeDatabase, initDatabase } from './db'
-import { getAllSettings } from './db/repositories'
+import { closeDatabase, initDatabase, isShuttingDown, setShuttingDown } from './db'
+import { getAllSettings, invalidateSettingsCache } from './db/repositories'
 import { MEDIA_SCHEME, registerMediaProtocol } from './protocol'
 import { registerIpcHandlers } from './ipc'
 import { watcherManager } from './indexer/watcher'
@@ -35,6 +36,7 @@ let registeredQuickSearchShortcut: string | null = null
 let lastQuickSearchShortcutError: string | null = null
 let lastAutoUpdateCheckAt = 0
 let updateCheckInterval: ReturnType<typeof setInterval> | null = null
+let deferredStartupTimer: ReturnType<typeof setTimeout> | null = null
 const micaReapplyTimers = new WeakMap<BrowserWindow, ReturnType<typeof setTimeout>>()
 
 function reapplyWin11Mica(win: BrowserWindow, opts?: { immediate?: boolean; delayMs?: number }): void {
@@ -206,7 +208,17 @@ function isAllowedRendererNavigation(url: string): boolean {
       return url.startsWith(devBase)
     }
   }
-  return url.startsWith('file://')
+  try {
+    const target = new URL(url)
+    if (target.protocol !== 'file:') return false
+    const allowed = pathToFileURL(path.join(__dirname, '../renderer/index.html'))
+    return (
+      decodeURIComponent(target.pathname).toLowerCase() ===
+      decodeURIComponent(allowed.pathname).toLowerCase()
+    )
+  } catch {
+    return false
+  }
 }
 
 function hardenWebContents(win: BrowserWindow): void {
@@ -244,7 +256,7 @@ function createQuickSearchWindow(): BrowserWindow {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
 
@@ -476,7 +488,7 @@ function createMainWindow(opts?: { forceShow?: boolean }): BrowserWindow {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
 
@@ -572,8 +584,6 @@ if (gotSingleInstanceLock && !isQuitRunningArg) {
     cloudUpdater.init()
     registerMediaProtocol()
     registerIpcHandlers()
-    watcherManager.initAll()
-    webClipperBridge.syncWithSettings().catch(() => undefined)
 
     const settings = getAllSettings()
     syncAutoLaunch(settings.autoLaunch)
@@ -584,9 +594,31 @@ if (gotSingleInstanceLock && !isQuitRunningArg) {
 
     const mainWin = createMainWindow()
 
-    if (settings.autoScanOnStartup) {
-      indexScanner.scanSource().catch(() => undefined)
+    let deferredStarted = false
+    const startDeferredServices = () => {
+      if (deferredStarted || isShuttingDown()) return
+      deferredStarted = true
+      if (deferredStartupTimer) {
+        clearTimeout(deferredStartupTimer)
+        deferredStartupTimer = null
+      }
+      watcherManager.initAll()
+      webClipperBridge.syncWithSettings().catch(() => undefined)
+      if (getAllSettings().autoScanOnStartup) {
+        indexScanner.scanSource().catch(() => undefined)
+      }
     }
+
+    mainWin.once('ready-to-show', () => {
+      if (!deferredStarted && !isShuttingDown()) {
+        if (deferredStartupTimer) clearTimeout(deferredStartupTimer)
+        deferredStartupTimer = setTimeout(startDeferredServices, 350)
+      }
+    })
+
+    // Fallback for --hidden launch mode where ready-to-show may not trigger window display
+    if (deferredStartupTimer) clearTimeout(deferredStartupTimer)
+    deferredStartupTimer = setTimeout(startDeferredServices, 600)
 
     // Low-priority background dominant-color backfill for existing image libraries
     setTimeout(() => {
@@ -634,18 +666,25 @@ if (gotSingleInstanceLock && !isQuitRunningArg) {
 
   app.on('before-quit', () => {
     isQuitting = true
+    setShuttingDown(true)
     if (updateCheckInterval) {
       clearInterval(updateCheckInterval)
       updateCheckInterval = null
+    }
+    if (deferredStartupTimer) {
+      clearTimeout(deferredStartupTimer)
+      deferredStartupTimer = null
     }
     if (quickSearchWindowRef && !quickSearchWindowRef.isDestroyed()) {
       quickSearchWindowRef.destroy()
       quickSearchWindowRef = null
     }
+    thumbnailQueue.clear()
     destroyAppTray()
     watcherManager.stopAll()
     webClipperBridge.stop().catch(() => undefined)
     cadWorkerPool.dispose()
+    invalidateSettingsCache()
     closeDatabase()
   })
 

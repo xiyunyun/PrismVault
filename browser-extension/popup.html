@@ -82,7 +82,11 @@
       <!-- Footer -->
       <footer class="footer">
         <div id="status-msg" class="status-msg">勾选素材可批量导入</div>
-        <button id="btn-import" class="import-btn" disabled>导入已选 (0)</button>
+        <div class="footer-actions">
+          <button id="btn-retry-failed" class="btn-sm danger hidden">重试失败 (0)</button>
+          <button id="btn-cancel-import" class="btn-sm hidden">取消</button>
+          <button id="btn-import" class="import-btn" disabled>导入已选 (0)</button>
+        </div>
       </footer>
     </div>
     <script src="popup.js"></script>

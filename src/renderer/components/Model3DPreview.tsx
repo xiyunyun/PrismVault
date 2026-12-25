@@ -76,8 +76,10 @@ export const Model3DPreview: React.FC<Model3DPreviewProps> = ({
 
   const wheelModeRef = useRef(wheelMode)
   const onNavRef = useRef(onNavigateWheel)
+  const showGridRef = useRef(showGrid)
   wheelModeRef.current = wheelMode
   onNavRef.current = onNavigateWheel
+  showGridRef.current = showGrid
 
   const resetCamera = useCallback(() => {
     const cam = cameraRef.current
@@ -348,6 +350,12 @@ export const Model3DPreview: React.FC<Model3DPreviewProps> = ({
       activeActionRef.current = null
       clipsRef.current = []
       if (modelRootRef.current) {
+        modelRootRef.current.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (!mesh.isMesh) return
+          const orig = origMaterialsRef.current.get(mesh)
+          if (orig) mesh.material = orig
+        })
         scene.remove(modelRootRef.current)
         disposeThreeObject(modelRootRef.current)
         modelRootRef.current = null
@@ -362,6 +370,7 @@ export const Model3DPreview: React.FC<Model3DPreviewProps> = ({
         }
         gridRef.current = null
       }
+      renderer.forceContextLoss()
       renderer.dispose()
       sceneRef.current = null
       cameraRef.current = null
@@ -408,12 +417,22 @@ export const Model3DPreview: React.FC<Model3DPreviewProps> = ({
       }
       const nextGrid = new THREE.GridHelper(10, 20, cfg.grid1, cfg.grid2)
       nextGrid.position.y = -0.002
-      nextGrid.visible = showGrid
+      nextGrid.visible = showGridRef.current
       scene.add(nextGrid)
       gridRef.current = nextGrid
     }
     wakeRenderRef.current()
-  }, [stageBg, showGrid])
+  }, [stageBg])
+
+  // Dispose shared shading override materials on final unmount
+  useEffect(() => {
+    return () => {
+      clayMatRef.current?.dispose()
+      clayMatRef.current = null
+      wireMatRef.current?.dispose()
+      wireMatRef.current = null
+    }
+  }, [])
 
   // Switch animation clip or resume animation playback
   useEffect(() => {

@@ -31,7 +31,7 @@ import {
 import { useLibraryStore } from '../store/useLibraryStore'
 import { SAFE_MARKDOWN_COMPONENTS } from '../utils/markdown'
 import { flattenGroupTree, getFileMediaUrl, getThumbMediaUrl } from '../utils/mediaUrl'
-import { detectImageTransparency } from './InlinePreview'
+import { detectImageTransparency } from '../utils/imageAlpha'
 import {
   formatDateTime,
   formatDuration,
@@ -46,9 +46,9 @@ interface RightInspectorProps {
   width: number
 }
 
-export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
+export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width }) => {
   const {
-    assets,
+    assetById,
     groups,
     stats,
     selectedIds,
@@ -64,7 +64,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
     confirm
   } = useLibraryStore(
     useShallow((s) => ({
-      assets: s.assets,
+      assetById: s.assetById,
       groups: s.groups,
       stats: s.stats,
       selectedIds: s.selectedIds,
@@ -83,9 +83,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
 
   const selectedAssets = useMemo(() => {
     if (selectedIds.length === 0) return []
-    const set = new Set(selectedIds)
-    return assets.filter((a) => set.has(a.id))
-  }, [assets, selectedIds])
+    const out: Asset[] = []
+    for (let i = 0; i < selectedIds.length; i++) {
+      const hit = assetById.get(selectedIds[i])
+      if (hit) out.push(hit)
+    }
+    return out
+  }, [assetById, selectedIds])
 
   const singleAsset: Asset | null = selectedAssets.length === 1 ? selectedAssets[0] : null
   const flatGroups = useMemo(() => flattenGroupTree(groups), [groups])
@@ -160,9 +164,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
       pendingNoteRef.current = null
       try {
         await window.api.assets.updateNote(pending.id, pending.note)
-        setSaveState('saved')
+        if (activeAssetIdRef.current === id) setSaveState('saved')
       } catch {
-        setSaveState('idle')
+        if (activeAssetIdRef.current === id) setSaveState('idle')
+        showToast('保存备注失败，请重试', 'error')
       }
     }, 350)
   }
@@ -170,12 +175,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
   const handleToggleGroupForSingle = async (gid: number) => {
     if (!singleAsset) return
     const has = singleAsset.groupIds.includes(gid)
-    if (has) {
-      await window.api.groups.unassignAssets([singleAsset.id], [gid])
-    } else {
-      await window.api.groups.assignAssets([singleAsset.id], [gid])
+    try {
+      if (has) {
+        await window.api.groups.unassignAssets([singleAsset.id], [gid])
+      } else {
+        await window.api.groups.assignAssets([singleAsset.id], [gid])
+      }
+      await refreshAll()
+    } catch {
+      showToast('更新分组失败，请重试', 'error')
     }
-    await refreshAll()
   }
 
   // ===================== Empty State =====================
@@ -253,8 +262,32 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             }}
           >
             <div className="flex justify-between items-center">
+              <span>搜索素材</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">Ctrl + F</kbd>
+            </div>
+            <div className="flex justify-between items-center">
               <span>快速预览</span>
-              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">Space / 双击</kbd>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">Space / Enter / 双击</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>方向键切换</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">↑ ↓ ← →</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>图 / 视频对比</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">C</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>收藏 / 取消收藏</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">F</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>旋转 / 吸管取色</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">R / Shift+R / I</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>移至回收站</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">Delete</kbd>
             </div>
             <div className="flex justify-between items-center">
               <span>多选 / 连选</span>
@@ -327,9 +360,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
                     <button
                       type="button"
                       onClick={async () => {
-                        await window.api.groups.assignAssets(ids, [g.id])
-                        showToast(`已将 ${ids.length} 项加入「${g.name}」`, 'success')
-                        await refreshAll()
+                        try {
+                          await window.api.groups.assignAssets(ids, [g.id])
+                          showToast(`已将 ${ids.length} 项加入「${g.name}」`, 'success')
+                          await refreshAll()
+                        } catch {
+                          showToast('批量加入分组失败，请重试', 'error')
+                        }
                       }}
                       className="px-2 py-0.5 rounded text-xs font-medium text-white cursor-pointer"
                       style={{ backgroundColor: 'var(--accent-solid)' }}
@@ -339,9 +376,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
                     <button
                       type="button"
                       onClick={async () => {
-                        await window.api.groups.unassignAssets(ids, [g.id])
-                        showToast(`已从「${g.name}」移出 ${ids.length} 项`)
-                        await refreshAll()
+                        try {
+                          await window.api.groups.unassignAssets(ids, [g.id])
+                          showToast(`已从「${g.name}」移出 ${ids.length} 项`)
+                          await refreshAll()
+                        } catch {
+                          showToast('批量移出分组失败，请重试', 'error')
+                        }
                       }}
                       className="px-2 py-0.5 rounded text-xs hover:bg-black/20 cursor-pointer"
                       style={{ color: 'var(--text-secondary)' }}
@@ -377,10 +418,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             type="button"
             disabled={!batchNote.trim()}
             onClick={async () => {
-              await window.api.assets.batchAppendNote(ids, batchNote)
-              setBatchNote('')
-              showToast(`已为 ${ids.length} 项追加备注`, 'success')
-              await refreshAll()
+              try {
+                await window.api.assets.batchAppendNote(ids, batchNote)
+                setBatchNote('')
+                showToast(`已为 ${ids.length} 项追加备注`, 'success')
+                await refreshAll()
+              } catch {
+                showToast('批量追加备注失败，请重试', 'error')
+              }
             }}
             className="w-full h-9 rounded-md text-sm font-medium text-white disabled:opacity-45 cursor-pointer"
             style={{ backgroundColor: 'var(--accent-solid)' }}
@@ -404,9 +449,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
                     variant: 'warning'
                   })
                   if (!ok) return
-                  const cleared = await window.api.assets.clearNotes(notedIds)
-                  showToast(`已清空 ${cleared} 个素材的备注`)
-                  await refreshAll()
+                  try {
+                    const cleared = await window.api.assets.clearNotes(notedIds)
+                    showToast(`已清空 ${cleared} 个素材的备注`)
+                    await refreshAll()
+                  } catch {
+                    showToast('清空备注失败，请重试', 'error')
+                  }
                 }}
                 className="w-full h-8 rounded-md border text-xs flex items-center justify-center gap-1.5 hover:bg-amber-500/10 cursor-pointer"
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--warning)' }}
@@ -445,9 +494,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             <button
               type="button"
               onClick={async () => {
-                await window.api.assets.setStatus(ids, 'active')
-                showToast(`已恢复显示 ${ids.length} 项`, 'success')
-                await refreshAll()
+                try {
+                  await window.api.assets.setStatus(ids, 'active')
+                  showToast(`已恢复显示 ${ids.length} 项`, 'success')
+                  await refreshAll()
+                } catch {
+                  showToast('恢复显示失败，请重试', 'error')
+                }
               }}
               className="w-full h-9 rounded-md border text-xs font-medium flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
               style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
@@ -459,9 +512,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
             <button
               type="button"
               onClick={async () => {
-                await window.api.assets.setStatus(ids, 'hidden')
-                showToast(`已从素材库隐藏 ${ids.length} 项（可在左侧「已隐藏」中恢复）`)
-                await refreshAll()
+                try {
+                  await window.api.assets.setStatus(ids, 'hidden')
+                  showToast(`已从素材库隐藏 ${ids.length} 项（可在左侧「已隐藏」中恢复）`)
+                  await refreshAll()
+                } catch {
+                  showToast('隐藏素材失败，请重试', 'error')
+                }
               }}
               className="w-full h-9 rounded-md border text-xs flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
@@ -481,9 +538,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
                 variant: 'danger'
               })
               if (!ok) return
-              const res = await window.api.assets.moveToTrash(ids)
-              showToast(`已将 ${res.trashed} 项移至回收站`)
-              await refreshAll()
+              try {
+                const res = await window.api.assets.moveToTrash(ids)
+                showToast(`已将 ${res.trashed} 项移至回收站`)
+                await refreshAll()
+              } catch {
+                showToast('移至回收站失败，请重试', 'error')
+              }
             }}
             className="w-full h-9 rounded-md border text-xs flex items-center justify-center gap-2 hover:bg-red-500/15 cursor-pointer"
             style={{ borderColor: 'rgba(239, 68, 68, 0.35)', color: 'var(--danger)' }}
@@ -741,8 +802,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
           <button
             type="button"
             onClick={async () => {
-              await window.api.system.copyPath(asset.filePath)
-              showToast('已复制文件路径', 'success')
+              try {
+                await window.api.system.copyPath(asset.filePath)
+                showToast('已复制文件路径', 'success')
+              } catch {
+                showToast('复制文件路径失败', 'error')
+              }
             }}
             className="h-8 rounded-md border flex items-center justify-center gap-1.5 text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
             style={{
@@ -794,9 +859,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
           <button
             type="button"
             onClick={async () => {
-              await window.api.assets.setStatus([asset.id], 'active')
-              showToast('已恢复到素材库显示', 'success')
-              await refreshAll()
+              try {
+                await window.api.assets.setStatus([asset.id], 'active')
+                showToast('已恢复到素材库显示', 'success')
+                await refreshAll()
+              } catch {
+                showToast('恢复显示失败，请重试', 'error')
+              }
             }}
             className="w-full h-8 rounded-md text-xs font-medium text-white flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95"
             style={{ backgroundColor: 'var(--accent-solid)' }}
@@ -1042,8 +1111,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
           </div>
           <div
             onClick={async () => {
-              await window.api.system.copyPath(asset.filePath)
-              showToast('已复制文件路径', 'success')
+              try {
+                await window.api.system.copyPath(asset.filePath)
+                showToast('已复制文件路径', 'success')
+              } catch {
+                showToast('复制文件路径失败', 'error')
+              }
             }}
             className="p-2.5 rounded-lg border text-xs font-mono break-all cursor-pointer hover:border-[var(--accent)] transition-colors select-text"
             style={{
@@ -1059,4 +1132,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ width }) => {
       </div>
     </aside>
   )
-}
+})
+
+RightInspector.displayName = 'RightInspector'

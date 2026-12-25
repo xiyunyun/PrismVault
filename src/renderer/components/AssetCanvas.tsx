@@ -94,8 +94,10 @@ interface AssetCanvasProps {
   hidden?: boolean
 }
 
-export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
+export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = false }) => {
   const {
+    initialized,
+    loading,
     assets,
     sources,
     groups,
@@ -103,17 +105,28 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     gridAspectRatio,
     gridFitMode,
     cardSize,
+    fontSize,
     videoHoverPreview,
     groupDragDropPolicy,
     syncStructuredGroupsToDisk,
     smartView,
     groupId,
     groupIds,
+    rootIds,
+    mediaTypes,
+    extensions,
+    aspectFilter,
+    sizeFilter,
+    hasNoteOnly,
+    colorHex,
+    sortField,
+    sortOrder,
     includeSubgroups,
     setIncludeSubgroups,
     setGroupId,
     search,
     selectedIds,
+    lastClickedId,
     totalAssets,
     statsTotalActive,
     hasMoreAssets,
@@ -138,6 +151,8 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     confirm
   } = useLibraryStore(
     useShallow((s) => ({
+      initialized: s.initialized,
+      loading: s.loading,
       assets: s.assets,
       sources: s.sources,
       groups: s.groups,
@@ -145,17 +160,28 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       gridAspectRatio: s.settings.gridAspectRatio,
       gridFitMode: s.settings.gridFitMode,
       cardSize: s.settings.cardSize,
+      fontSize: s.settings.fontSize,
       videoHoverPreview: s.settings.videoHoverPreview,
       groupDragDropPolicy: s.settings.groupDragDropPolicy,
       syncStructuredGroupsToDisk: s.settings.syncStructuredGroupsToDisk,
       smartView: s.smartView,
       groupId: s.groupId,
       groupIds: s.groupIds,
+      rootIds: s.rootIds,
+      mediaTypes: s.mediaTypes,
+      extensions: s.extensions,
+      aspectFilter: s.aspectFilter,
+      sizeFilter: s.sizeFilter,
+      hasNoteOnly: s.hasNoteOnly,
+      colorHex: s.colorHex,
+      sortField: s.sortField,
+      sortOrder: s.sortOrder,
       includeSubgroups: s.includeSubgroups,
       setIncludeSubgroups: s.setIncludeSubgroups,
       setGroupId: s.setGroupId,
       search: s.search,
       selectedIds: s.selectedIds,
+      lastClickedId: s.lastClickedId,
       totalAssets: s.totalAssets,
       statsTotalActive: s.stats.totalActive,
       hasMoreAssets: s.hasMoreAssets,
@@ -190,6 +216,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const savedScrollTopRef = useRef(0)
   const scrollRafRef = useRef<number | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
   const [viewport, setViewport] = useState({ width: 900, height: 700 })
   const [topSectionHeight, setTopSectionHeight] = useState(0)
   const [scrollTop, setScrollTop] = useState(0)
@@ -222,14 +249,31 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     activeGroup && (activeGroup.children.length > 0 || activeGroupBreadcrumb.length > 1)
   )
 
-  // Reset scroll to top when switching group directory
+  // Reset scroll to top on any filter / group / root / search / sort switch
   useEffect(() => {
     if (containerRef.current) {
       containerRef.current.scrollTop = 0
       savedScrollTopRef.current = 0
       setScrollTop(0)
     }
-  }, [groupId])
+  }, [
+    smartView,
+    groupIds,
+    rootIds,
+    mediaTypes,
+    extensions,
+    aspectFilter,
+    sizeFilter,
+    hasNoteOnly,
+    colorHex,
+    search,
+    sortField,
+    sortOrder
+  ])
+
+  const handleToggleIncludeSubgroups = useCallback(() => {
+    setIncludeSubgroups(!includeSubgroups)
+  }, [includeSubgroups, setIncludeSubgroups])
 
   // Track subfolder grid section height so virtual scrolling offsets remain exact
   useEffect(() => {
@@ -442,6 +486,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
   useEffect(() => {
     return () => {
       cancelCloseGroupMenu()
+      dragCleanupRef.current?.()
       if (scrollRafRef.current != null) {
         cancelAnimationFrame(scrollRafRef.current)
       }
@@ -452,15 +497,17 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
     }
   }, [cancelCloseGroupMenu])
 
-  const { layoutItems, totalHeight, maxItemHeight } = useMemo(() => {
+  const cardFooterHeight = Math.max(CARD_FOOTER_HEIGHT, Math.round(CARD_FOOTER_HEIGHT * ((fontSize || 15) / 15)))
+
+  const { layoutItems, totalHeight, maxItemHeight, cols } = useMemo(() => {
     if (assets.length === 0) {
-      return { layoutItems: [] as LayoutItem[], totalHeight: 0, maxItemHeight: 0 }
+      return { layoutItems: [] as LayoutItem[], totalHeight: 0, maxItemHeight: 0, cols: 1 }
     }
     const innerWidth = Math.max(220, viewport.width - PADDING * 2)
     const targetColWidth = cardSize
     const cols = Math.max(1, Math.floor((innerWidth + GAP) / (targetColWidth + GAP)))
     const colWidth = (innerWidth - GAP * (cols - 1)) / cols
-    const minCanvasH = hasSubfolderSection ? 160 : viewport.height
+    const minCanvasH = hasSubfolderSection ? 160 : 200
 
     if (viewMode === 'waterfall') {
       const colHeights = new Array<number>(cols).fill(PADDING)
@@ -475,7 +522,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
         }
         const ratio = getWaterfallAspectRatio(asset)
         const mediaHeight = Math.round(colWidth / ratio)
-        const totalCardHeight = mediaHeight + CARD_FOOTER_HEIGHT
+        const totalCardHeight = mediaHeight + cardFooterHeight
         if (totalCardHeight > maxHItem) maxHItem = totalCardHeight
         const x = PADDING + minCol * (colWidth + GAP)
         const y = colHeights[minCol]
@@ -485,11 +532,11 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       }
 
       const maxH = Math.max(...colHeights, minCanvasH) + PADDING
-      return { layoutItems: items, totalHeight: maxH, maxItemHeight: maxHItem }
+      return { layoutItems: items, totalHeight: maxH, maxItemHeight: maxHItem, cols }
     } else {
       const ratio = getGridRatioValue(gridAspectRatio)
       const mediaHeight = Math.round(colWidth / ratio)
-      const totalCardHeight = mediaHeight + CARD_FOOTER_HEIGHT
+      const totalCardHeight = mediaHeight + cardFooterHeight
       const items: LayoutItem[] = new Array(assets.length)
 
       for (let i = 0; i < assets.length; i++) {
@@ -502,9 +549,125 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
 
       const rows = Math.ceil(assets.length / cols)
       const maxH = Math.max(PADDING * 2 + rows * (totalCardHeight + GAP), minCanvasH)
-      return { layoutItems: items, totalHeight: maxH, maxItemHeight: totalCardHeight }
+      return { layoutItems: items, totalHeight: maxH, maxItemHeight: totalCardHeight, cols }
     }
-  }, [assets, viewport.width, viewport.height, cardSize, viewMode, gridAspectRatio, hasSubfolderSection])
+  }, [assets, viewport.width, cardSize, viewMode, gridAspectRatio, hasSubfolderSection, cardFooterHeight])
+
+  // Arrow-key canvas navigation across grid and waterfall layouts
+  useEffect(() => {
+    if (hidden) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== 'ArrowLeft' &&
+        e.key !== 'ArrowRight' &&
+        e.key !== 'ArrowUp' &&
+        e.key !== 'ArrowDown'
+      ) {
+        return
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) return
+      if (contextMenu || quickCreateGroup) return
+
+      const state = useLibraryStore.getState()
+      if (
+        state.confirmDialog != null ||
+        state.clipboardRemoveDialog != null ||
+        state.structuredGroupNoticeDialog != null ||
+        state.groupDragDropDialog != null ||
+        state.importConflictDialog != null ||
+        state.convertAssetIds.length > 0 ||
+        state.resizeAssetIds.length > 0 ||
+        state.updateModalOpen ||
+        state.whatsNewOpen ||
+        state.settingsOpen ||
+        state.previewAssetId != null ||
+        state.compareAssetIds.length > 0 ||
+        state.duplicatesOpen
+      ) {
+        return
+      }
+      if (layoutItems.length === 0) return
+
+      const anchorId = lastClickedId ?? (selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : null)
+      const curIdx = anchorId != null ? layoutItems.findIndex((it) => it.asset.id === anchorId) : -1
+      let nextIdx = -1
+
+      if (curIdx === -1) {
+        nextIdx = 0
+      } else if (e.key === 'ArrowLeft') {
+        nextIdx = Math.max(0, curIdx - 1)
+      } else if (e.key === 'ArrowRight') {
+        nextIdx = Math.min(layoutItems.length - 1, curIdx + 1)
+      } else if (viewMode === 'grid') {
+        const candidate = e.key === 'ArrowUp' ? curIdx - cols : curIdx + cols
+        nextIdx = candidate >= 0 && candidate < layoutItems.length ? candidate : curIdx
+      } else {
+        const cur = layoutItems[curIdx]
+        const colTolerance = cur.width * 0.5
+        let bestIdx = -1
+        let bestDist = Infinity
+        for (let i = 0; i < layoutItems.length; i++) {
+          if (i === curIdx) continue
+          const it = layoutItems[i]
+          if (Math.abs(it.x - cur.x) > colTolerance) continue
+          if (e.key === 'ArrowUp' && it.y < cur.y - 1) {
+            const d = cur.y - it.y
+            if (d < bestDist) {
+              bestDist = d
+              bestIdx = i
+            }
+          } else if (e.key === 'ArrowDown' && it.y > cur.y + 1) {
+            const d = it.y - cur.y
+            if (d < bestDist) {
+              bestDist = d
+              bestIdx = i
+            }
+          }
+        }
+        nextIdx = bestIdx !== -1 ? bestIdx : curIdx
+      }
+
+      if (nextIdx < 0 || nextIdx >= layoutItems.length) return
+      const target = layoutItems[nextIdx]
+      e.preventDefault()
+      selectAsset(target.asset.id, { shift: e.shiftKey })
+
+      const el = containerRef.current
+      if (el) {
+        const itemTop = topSectionHeight + target.y
+        const itemBottom = itemTop + target.height
+        const viewTop = el.scrollTop
+        const viewBottom = viewTop + el.clientHeight
+        const pad = 24
+        if (itemTop - pad < viewTop) {
+          const nextTop = Math.max(0, itemTop - pad)
+          el.scrollTop = nextTop
+          savedScrollTopRef.current = nextTop
+          setScrollTop(nextTop)
+        } else if (itemBottom + pad > viewBottom) {
+          const nextTop = Math.max(0, itemBottom + pad - el.clientHeight)
+          el.scrollTop = nextTop
+          savedScrollTopRef.current = nextTop
+          setScrollTop(nextTop)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    hidden,
+    contextMenu,
+    quickCreateGroup,
+    layoutItems,
+    lastClickedId,
+    selectedIds,
+    viewMode,
+    cols,
+    selectAsset,
+    topSectionHeight
+  ])
 
   // layoutItems[i].y is monotonically non-decreasing in BOTH waterfall and grid modes -> O(log N + K) binary search!
   const visibleItems = useMemo(() => {
@@ -593,19 +756,32 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
 
       // Track internal drag IDs so LeftSidebar groups can accept drops while Native OS Drag-Out
       // lets the user drag real files directly out into Photoshop / Blender / AutoCAD / WeChat / Explorer!
+      dragCleanupRef.current?.()
       setInternalDragAssetIds(idsToDrag)
+      let dragTimeoutId: ReturnType<typeof setTimeout> | null = null
       const removeListeners = () => {
+        if (dragTimeoutId != null) {
+          clearTimeout(dragTimeoutId)
+          dragTimeoutId = null
+        }
         window.removeEventListener('mouseup', clearDragState, true)
         window.removeEventListener('drop', clearDragState, true)
         window.removeEventListener('dragend', clearDragState, true)
         window.removeEventListener('mousemove', onMoveCheckButtons, true)
         window.removeEventListener('mouseenter', onMoveCheckButtons, true)
+        dragCleanupRef.current = null
       }
       const clearDragState = () => {
-        setTimeout(() => {
+        if (dragTimeoutId != null) clearTimeout(dragTimeoutId)
+        dragTimeoutId = setTimeout(() => {
+          dragTimeoutId = null
           useLibraryStore.getState().setInternalDragAssetIds([])
         }, 120)
-        removeListeners()
+        window.removeEventListener('mouseup', clearDragState, true)
+        window.removeEventListener('drop', clearDragState, true)
+        window.removeEventListener('dragend', clearDragState, true)
+        window.removeEventListener('mousemove', onMoveCheckButtons, true)
+        window.removeEventListener('mouseenter', onMoveCheckButtons, true)
       }
       const onMoveCheckButtons = (ev: MouseEvent) => {
         // Normal mousemove/mouseenter only fires when no OS drag is active; if left button is up, clear stale drag IDs
@@ -614,6 +790,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
           removeListeners()
         }
       }
+      dragCleanupRef.current = removeListeners
       window.addEventListener('mouseup', clearDragState, true)
       window.addEventListener('drop', clearDragState, true)
       window.addEventListener('dragend', clearDragState, true)
@@ -798,7 +975,14 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
       }}
       className={`flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden relative ${hidden ? 'hidden' : ''}`}
     >
-      {sources.length === 0 ? (
+      {!initialized || (loading && sources.length === 0) ? (
+        <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-8 text-center">
+          <RefreshCw className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
+          <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
+            正在加载素材库...
+          </div>
+        </div>
+      ) : sources.length === 0 ? (
         <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
           <div className="mb-5 drop-shadow-lg">
             <AppLogo size={72} />
@@ -934,7 +1118,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                 refreshToken={statsTotalActive}
                 internalDragAssetIds={internalDragAssetIds}
                 onNavigateGroup={setGroupId}
-                onToggleIncludeSubgroups={() => setIncludeSubgroups(!includeSubgroups)}
+                onToggleIncludeSubgroups={handleToggleIncludeSubgroups}
                 onDropAssetsOnSubgroup={handleDropAssetsOnSubgroup}
               />
             </div>
@@ -953,7 +1137,11 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
           )}
 
           {assets.length > 0 && (
-            <div data-canvas-bg="true" className="relative w-full" style={{ height: `${totalHeight}px` }}>
+            <div
+              data-canvas-bg="true"
+              className="relative w-full"
+              style={{ height: `${totalHeight}px`, minHeight: hasSubfolderSection ? '160px' : '100%' }}
+            >
               {visibleItems.map((item) => (
                 <div
                   key={item.asset.id}
@@ -969,6 +1157,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
                     viewMode={viewMode}
                     gridFitMode={gridFitMode}
                     mediaHeight={item.mediaHeight}
+                    footerHeight={cardFooterHeight}
                     selected={selectedSet.has(item.asset.id)}
                     isPlayingAudio={playingAudioId === item.asset.id}
                     videoHoverPreview={videoHoverPreview !== false}
@@ -1798,4 +1987,6 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = ({ hidden = false }) => {
         )}
     </main>
   )
-}
+})
+
+AssetCanvas.displayName = 'AssetCanvas'

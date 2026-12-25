@@ -49,7 +49,7 @@ const SMART_VIEW_TITLES = {
   hidden: '已隐藏'
 }
 
-export const TopToolbar: React.FC = () => {
+export const TopToolbar: React.FC = React.memo(() => {
   const {
     smartView,
     mediaTypes,
@@ -73,7 +73,7 @@ export const TopToolbar: React.FC = () => {
     groups,
     sources,
     stats,
-    assets,
+    assetById,
     selectedIds,
     openCompare,
     viewMode,
@@ -110,7 +110,7 @@ export const TopToolbar: React.FC = () => {
       groups: s.groups,
       sources: s.sources,
       stats: s.stats,
-      assets: s.assets,
+      assetById: s.assetById,
       selectedIds: s.selectedIds,
       openCompare: s.openCompare,
       viewMode: s.settings.viewMode,
@@ -175,8 +175,7 @@ export const TopToolbar: React.FC = () => {
 
   const comparableTarget = useMemo<{ ids: number[]; type: 'image' | 'video' } | null>(() => {
     if (selectedIds.length < 2 || selectedIds.length > 16) return null
-    const byId = new Map(assets.map((a) => [a.id, a]))
-    const selected = selectedIds.map((id) => byId.get(id)).filter((a): a is NonNullable<typeof a> => Boolean(a))
+    const selected = selectedIds.map((id) => assetById.get(id)).filter((a): a is NonNullable<typeof a> => Boolean(a))
     if (selected.length < 2 || selected.length > 16) return null
     if (selected.every((a) => a.mediaType === 'image')) {
       return { ids: selected.map((a) => a.id), type: 'image' }
@@ -185,7 +184,7 @@ export const TopToolbar: React.FC = () => {
       return { ids: selected.map((a) => a.id), type: 'video' }
     }
     return null
-  }, [selectedIds, assets])
+  }, [selectedIds, assetById])
 
   // Context-aware extension list: if specific media types are selected, show only extensions present under those types
   const availableExtensions = useMemo(() => {
@@ -640,4 +639,6 @@ export const TopToolbar: React.FC = () => {
       )}
     </div>
   )
-}
+})
+
+TopToolbar.displayName = 'TopToolbar'

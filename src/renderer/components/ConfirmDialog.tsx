@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import React, { useEffect, useRef } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { AlertTriangle, Info, Trash2, X } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
@@ -11,24 +11,34 @@ export const ConfirmDialog: React.FC = () => {
     }))
   )
 
+  const cancelBtnRef = useRef<HTMLButtonElement>(null)
+  const variant = confirmDialog?.variant ?? 'warning'
+
   useEffect(() => {
     if (!confirmDialog) return
+    let rafId: number | null = null
+    if (variant === 'danger') {
+      rafId = requestAnimationFrame(() => {
+        cancelBtnRef.current?.focus()
+      })
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
         resolveConfirm(false)
-      } else if (e.key === 'Enter') {
+      } else if (e.key === 'Enter' && variant !== 'danger') {
         e.preventDefault()
         resolveConfirm(true)
       }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [confirmDialog, resolveConfirm])
+    return () => {
+      if (rafId != null) cancelAnimationFrame(rafId)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [confirmDialog, resolveConfirm, variant])
 
   if (!confirmDialog) return null
-
-  const variant = confirmDialog.variant ?? 'warning'
   const Icon = variant === 'danger' ? Trash2 : variant === 'info' ? Info : AlertTriangle
   const iconColor =
     variant === 'danger' ? 'var(--danger)' : variant === 'info' ? 'var(--accent)' : 'var(--warning)'
@@ -45,6 +55,8 @@ export const ConfirmDialog: React.FC = () => {
       onClick={() => resolveConfirm(false)}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md rounded-xl border shadow-2xl overflow-hidden"
         style={{
@@ -102,6 +114,7 @@ export const ConfirmDialog: React.FC = () => {
           }}
         >
           <button
+            ref={cancelBtnRef}
             type="button"
             onClick={() => resolveConfirm(false)}
             className="h-9 px-4 rounded-md border text-sm font-medium hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"

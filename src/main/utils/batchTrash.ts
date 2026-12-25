@@ -182,7 +182,7 @@ function runWin32BatchTrash(
     const child = spawn(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', PS_BATCH_TRASH_B64],
-      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }
     )
 
     let settled = false
@@ -252,6 +252,7 @@ function runWin32BatchTrash(
     })
 
     try {
+      child.stdin.on('error', () => undefined)
       child.stdin.end(JSON.stringify(paths), 'utf8')
     } catch {
       finish({ ok: false, surviving: paths })

@@ -1,8 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import sharp from 'sharp'
-import { parseFile as parseAudioFile } from 'music-metadata'
-import { getCadThumbCacheDir, getThumbCacheDir } from '../db'
+import { getCadThumbCacheDir, getThumbCacheDir, isShuttingDown } from '../db'
 import {
   getAssetsMissingColors,
   mergeAssetExtraMeta,
@@ -44,8 +43,11 @@ const MAX_CONCURRENCY = 4
 
 class ThumbnailQueue {
   private queue: ThumbJob[] = []
+  private head = 0
   private queuedIds = new Set<number>()
   private activeCount = 0
+  private generation = 0
+  private drainWaiters: Array<() => void> = []
   private batchTotal = 0
   private batchCompleted = 0
   private lastEmitAt = 0
@@ -64,7 +66,8 @@ class ThumbnailQueue {
   }
 
   private emitProgress(force = false): void {
-    const pending = this.queue.length + this.activeCount
+    const queuedLen = this.queue.length - this.head
+    const pending = queuedLen + this.activeCount
     const running = pending > 0
     const now = Date.now()
     if (!force && running && now - this.lastEmitAt < 120) return
@@ -90,6 +93,7 @@ class ThumbnailQueue {
   }
 
   enqueue(job: ThumbJob): void {
+    if (isShuttingDown()) return
     if (this.queuedIds.has(job.assetId)) return
     const isSupportedCad = job.mediaType === 'model' && isCadExt(job.ext)
     if (job.mediaType !== 'image' && job.mediaType !== 'video' && job.mediaType !== 'audio' && !isSupportedCad) return
@@ -101,11 +105,21 @@ class ThumbnailQueue {
   }
 
   clear(): void {
+    this.generation++
     this.queue = []
+    this.head = 0
     this.queuedIds.clear()
     this.batchTotal = 0
     this.batchCompleted = 0
     this.emitProgress(true)
+  }
+
+  async clearAndDrain(): Promise<void> {
+    this.clear()
+    if (this.activeCount === 0) return
+    await new Promise<void>((resolve) => {
+      this.drainWaiters.push(resolve)
+    })
   }
 
   /**
@@ -113,18 +127,19 @@ class ThumbnailQueue {
    * that already have thumbnails from earlier versions.
    */
   async backfillMissingColors(): Promise<number> {
-    if (this.colorBackfillRunning) return 0
+    if (this.colorBackfillRunning || isShuttingDown()) return 0
     this.colorBackfillRunning = true
     let processed = 0
-    const visitedIds = new Set<number>()
+    let afterId = 0
     try {
       const cacheDir = getThumbCacheDir()
-      while (true) {
-        const batch = getAssetsMissingColors(300).filter((item) => !visitedIds.has(item.id))
+      while (!isShuttingDown()) {
+        const batch = getAssetsMissingColors(300, afterId)
         if (batch.length === 0) break
+        afterId = batch[batch.length - 1].id
 
         for (const item of batch) {
-          visitedIds.add(item.id)
+          if (isShuttingDown()) break
           const cleanThumb = stripThumbVersion(item.thumbPath)
           const hasThumbOnDisk = Boolean(cleanThumb && fs.existsSync(path.join(cacheDir, cleanThumb)))
           if (
@@ -142,10 +157,11 @@ class ThumbnailQueue {
               ? item.filePath
               : null
           if (!candidatePath) {
-            updateAssetDominantColors(item.id, [])
+            if (!isShuttingDown()) updateAssetDominantColors(item.id, [])
             continue
           }
           const colors = await extractDominantColors(candidatePath, 5)
+          if (isShuttingDown()) break
           updateAssetDominantColors(item.id, colors)
           processed++
           // Yield every 8 items so UI & SQLite stay silky smooth
@@ -161,22 +177,37 @@ class ThumbnailQueue {
   }
 
   private pump(): void {
-    while (this.activeCount < MAX_CONCURRENCY && this.queue.length > 0) {
-      const job = this.queue.shift()!
+    while (this.activeCount < MAX_CONCURRENCY && this.head < this.queue.length) {
+      const job = this.queue[this.head++]
+      if (this.head > 256 && this.head * 2 >= this.queue.length) {
+        this.queue = this.queue.slice(this.head)
+        this.head = 0
+      } else if (this.head === this.queue.length) {
+        this.queue = []
+        this.head = 0
+      }
+      const jobGen = this.generation
       this.activeCount++
-      this.processJob(job)
+      this.processJob(job, jobGen)
         .catch(() => undefined)
         .finally(() => {
           this.activeCount--
-          this.batchCompleted++
-          this.queuedIds.delete(job.assetId)
-          this.emitProgress(this.queue.length === 0 && this.activeCount === 0)
+          if (jobGen === this.generation) {
+            this.batchCompleted++
+            this.queuedIds.delete(job.assetId)
+            this.emitProgress(this.head >= this.queue.length && this.activeCount === 0)
+          }
+          if (this.activeCount === 0 && this.drainWaiters.length > 0) {
+            const waiters = this.drainWaiters.splice(0, this.drainWaiters.length)
+            for (const w of waiters) w()
+          }
           this.pump()
         })
     }
   }
 
-  private async processJob(job: ThumbJob): Promise<void> {
+  private async processJob(job: ThumbJob, jobGen: number): Promise<void> {
+    if (jobGen !== this.generation || isShuttingDown()) return
     if (!fs.existsSync(job.filePath)) return
     const isCad = job.mediaType === 'model' && isCadExt(job.ext)
     const outFile = isCad
@@ -225,6 +256,7 @@ class ThumbnailQueue {
       generated = await extractVideoFrame(job.filePath, outFile, job.duration)
     } else if (job.mediaType === 'audio') {
       try {
+        const { parseFile: parseAudioFile } = await import('music-metadata')
         const meta = await parseAudioFile(job.filePath, { duration: false, skipCovers: false })
         const pic = meta.common.picture?.[0]
         if (pic && pic.data && pic.data.length > 0) {
@@ -242,11 +274,13 @@ class ThumbnailQueue {
     }
 
     if (generated) {
+      if (jobGen !== this.generation || isShuttingDown()) return
       const versionedThumb = `${thumbRelName}?v=${Date.now()}`
       updateAssetThumbAndDims(job.assetId, versionedThumb, width, height)
       let dominantColors: string[] | undefined
       if (job.mediaType === 'image' || job.mediaType === 'video') {
         dominantColors = await extractDominantColors(outFile, 5)
+        if (jobGen !== this.generation || isShuttingDown()) return
         updateAssetDominantColors(job.assetId, dominantColors)
       }
       for (const listener of this.listeners) {

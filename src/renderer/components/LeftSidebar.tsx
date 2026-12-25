@@ -87,7 +87,82 @@ interface LeftSidebarProps {
   width: number
 }
 
-export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
+const SidebarProgressFooter: React.FC = React.memo(() => {
+  const { scanProgress, thumbProgress, modelThumbProgress } = useLibraryStore(
+    useShallow((s) => ({
+      scanProgress: s.scanProgress,
+      thumbProgress: s.thumbProgress,
+      modelThumbProgress: s.modelThumbProgress
+    }))
+  )
+
+  return (
+    <>
+      {/* Scan progress indicator */}
+      {scanProgress.running && (
+        <div
+          className="px-3.5 py-2.5 border-t text-xs"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+        >
+          <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--accent)' }}>
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            <span className="truncate">正在扫描 {scanProgress.rootName || '...'}</span>
+          </div>
+          <div className="mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+            已扫描 {scanProgress.scanned} · 新增 {scanProgress.added}
+            {scanProgress.relinked > 0 ? ` · 找回 ${scanProgress.relinked}` : ''}
+          </div>
+        </div>
+      )}
+
+      {/* Background Thumbnail & 3D Cover Queue Progress Indicator */}
+      {(thumbProgress.running || modelThumbProgress.running) && (
+        <div
+          className="px-3.5 py-2 border-t text-xs space-y-1.5"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+        >
+          {(() => {
+            const total =
+              (thumbProgress.running ? thumbProgress.total : 0) +
+              (modelThumbProgress.running ? modelThumbProgress.total : 0)
+            const completed =
+              (thumbProgress.running ? thumbProgress.completed : 0) +
+              (modelThumbProgress.running ? modelThumbProgress.completed : 0)
+            const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0
+            const label =
+              thumbProgress.running && modelThumbProgress.running
+                ? '正在后台生成缩略图与 3D 封面'
+                : modelThumbProgress.running
+                  ? '正在渲染 3D 模型封面'
+                  : '正在后台生成缩略图'
+            return (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {label}
+                  </span>
+                  <span className="tabular-nums shrink-0 font-mono" style={{ color: 'var(--accent)' }}>
+                    {completed}/{total}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full overflow-hidden bg-black/20">
+                  <div
+                    className="h-full rounded-full transition-all duration-200"
+                    style={{ width: `${pct}%`, background: 'var(--prism-rail-gradient)' }}
+                  />
+                </div>
+              </>
+            )
+          })()}
+        </div>
+      )}
+    </>
+  )
+})
+
+SidebarProgressFooter.displayName = 'SidebarProgressFooter'
+
+export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({ width }) => {
   const {
     smartView,
     setSmartView,
@@ -117,9 +192,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     groups,
     sources,
     stats,
-    scanProgress,
-    thumbProgress,
-    modelThumbProgress,
     internalDragAssetIds,
     setInternalDragAssetIds,
     updateState,
@@ -161,9 +233,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       groups: s.groups,
       sources: s.sources,
       stats: s.stats,
-      scanProgress: s.scanProgress,
-      thumbProgress: s.thumbProgress,
-      modelThumbProgress: s.modelThumbProgress,
       internalDragAssetIds: s.internalDragAssetIds,
       setInternalDragAssetIds: s.setInternalDragAssetIds,
       updateState: s.updateState,
@@ -522,35 +591,36 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
     }
   }
 
-  const isGroupDescendant = (sourceId: number, candidateId: number): boolean => {
-    const findNode = (nodes: GroupNode[]): GroupNode | null => {
+  const { parentById, childrenByParent } = useMemo(() => {
+    const pMap = new Map<number, number | null>()
+    const cMap = new Map<number | null, number[]>()
+    const walk = (nodes: GroupNode[], parentId: number | null) => {
+      cMap.set(
+        parentId,
+        nodes.map((n) => n.id)
+      )
       for (const n of nodes) {
-        if (n.id === sourceId) return n
-        const hit = findNode(n.children)
-        if (hit) return hit
+        pMap.set(n.id, parentId)
+        if (n.children.length > 0) walk(n.children, n.id)
       }
-      return null
     }
-    const root = findNode(groups)
-    if (!root) return false
-    const walk = (n: GroupNode): boolean => {
-      if (n.id === candidateId) return true
-      return n.children.some(walk)
+    walk(groups, null)
+    return { parentById: pMap, childrenByParent: cMap }
+  }, [groups])
+
+  const isGroupDescendant = (sourceId: number, candidateId: number): boolean => {
+    let cur: number | null | undefined = candidateId
+    let guard = 0
+    while (cur != null && guard < 100) {
+      if (cur === sourceId) return true
+      cur = parentById.get(cur)
+      guard++
     }
-    return walk(root)
+    return false
   }
 
   const getSiblingIdsByParent = (parentId: number | null): number[] => {
-    if (parentId == null) return groups.map((g) => g.id)
-    const find = (nodes: GroupNode[]): GroupNode | null => {
-      for (const n of nodes) {
-        if (n.id === parentId) return n
-        const hit = find(n.children)
-        if (hit) return hit
-      }
-      return null
-    }
-    return find(groups)?.children.map((c) => c.id) ?? []
+    return childrenByParent.get(parentId) ?? []
   }
 
   const handleGroupDragStart = (e: React.DragEvent, node: GroupNode) => {
@@ -1750,64 +1820,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
         </section>
       </div>
 
-      {/* Scan progress indicator */}
-      {scanProgress.running && (
-        <div
-          className="px-3.5 py-2.5 border-t text-xs"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-        >
-          <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--accent)' }}>
-            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            <span className="truncate">正在扫描 {scanProgress.rootName || '...'}</span>
-          </div>
-          <div className="mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-            已扫描 {scanProgress.scanned} · 新增 {scanProgress.added}
-            {scanProgress.relinked > 0 ? ` · 找回 ${scanProgress.relinked}` : ''}
-          </div>
-        </div>
-      )}
-
-      {/* Background Thumbnail & 3D Cover Queue Progress Indicator */}
-      {(thumbProgress.running || modelThumbProgress.running) && (
-        <div
-          className="px-3.5 py-2 border-t text-xs space-y-1.5"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-        >
-          {(() => {
-            const total =
-              (thumbProgress.running ? thumbProgress.total : 0) +
-              (modelThumbProgress.running ? modelThumbProgress.total : 0)
-            const completed =
-              (thumbProgress.running ? thumbProgress.completed : 0) +
-              (modelThumbProgress.running ? modelThumbProgress.completed : 0)
-            const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0
-            const label =
-              thumbProgress.running && modelThumbProgress.running
-                ? '正在后台生成缩略图与 3D 封面'
-                : modelThumbProgress.running
-                  ? '正在渲染 3D 模型封面'
-                  : '正在后台生成缩略图'
-            return (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {label}
-                  </span>
-                  <span className="tabular-nums shrink-0 font-mono" style={{ color: 'var(--accent)' }}>
-                    {completed}/{total}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full rounded-full overflow-hidden bg-black/20">
-                  <div
-                    className="h-full rounded-full transition-all duration-200"
-                    style={{ width: `${pct}%`, background: 'var(--prism-rail-gradient)' }}
-                  />
-                </div>
-              </>
-            )
-          })()}
-        </div>
-      )}
+      <SidebarProgressFooter />
 
       {/* Sticky Footer: Duplicate Radar & Settings */}
       <div className="p-2.5 border-t shrink-0 space-y-0.5" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -2330,4 +2343,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ width }) => {
       />
     </aside>
   )
-}
+})
+
+LeftSidebar.displayName = 'LeftSidebar'

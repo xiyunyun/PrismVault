@@ -145,8 +145,41 @@ export const CadPreview: React.FC<CadPreviewProps> = ({
   const rafRef = useRef<number | null>(null)
   const interactingRef = useRef(false)
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const zoomPctTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastZoomPctAtRef = useRef(0)
+  const pendingZoomPctRef = useRef(100)
   const dragRef = useRef({ active: false, pointerId: -1, startX: 0, startY: 0, originX: 0, originY: 0 })
   const thumbCapturedRef = useRef(false)
+
+  const scheduleZoomPctUpdate = useCallback((pct: number) => {
+    pendingZoomPctRef.current = pct
+    const now = performance.now()
+    if (now - lastZoomPctAtRef.current >= 60) {
+      lastZoomPctAtRef.current = now
+      if (zoomPctTimerRef.current) {
+        clearTimeout(zoomPctTimerRef.current)
+        zoomPctTimerRef.current = null
+      }
+      setZoomPct(pct)
+      return
+    }
+    if (!zoomPctTimerRef.current) {
+      zoomPctTimerRef.current = setTimeout(() => {
+        zoomPctTimerRef.current = null
+        lastZoomPctAtRef.current = performance.now()
+        setZoomPct(pendingZoomPctRef.current)
+      }, 60)
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (zoomPctTimerRef.current) {
+        clearTimeout(zoomPctTimerRef.current)
+        zoomPctTimerRef.current = null
+      }
+    }
+  }, [])
 
   const dataRef = useRef<CadPreviewData | null>(null)
   const hiddenRef = useRef<Set<number>>(new Set())
@@ -418,11 +451,11 @@ export const CadPreview: React.FC<CadPreviewProps> = ({
         offsetX: anchorX - (anchorX - cur.offsetX) * ratio,
         offsetY: anchorY - (anchorY - cur.offsetY) * ratio
       }
-      setZoomPct(Math.round((nextScale / cur.baseScale) * 100))
+      scheduleZoomPctUpdate(Math.round((nextScale / cur.baseScale) * 100))
       markInteracting()
       scheduleDraw()
     },
-    [fitToView, markInteracting, scheduleDraw]
+    [fitToView, markInteracting, scheduleDraw, scheduleZoomPctUpdate]
   )
 
   // Load CAD geometry off-thread when asset changes

@@ -115,12 +115,14 @@ export const ConvertGroupToPhysicalModal: React.FC<ConvertGroupToPhysicalModalPr
 
   return (
     <div
-      className="fixed inset-0 z-[85] flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-[76] flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
       onClick={() => {
         if (!converting) onClose()
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg rounded-xl border shadow-2xl overflow-hidden"
         style={{

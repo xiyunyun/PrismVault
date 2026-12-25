@@ -377,6 +377,7 @@ class ModelThumbQueue {
     if (this.idleDisposeTimer) clearTimeout(this.idleDisposeTimer)
     this.idleDisposeTimer = setTimeout(() => {
       if (this.renderer && !this.running) {
+        this.renderer.forceContextLoss()
         this.renderer.dispose()
         this.renderer = null
       }

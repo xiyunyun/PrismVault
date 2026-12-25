@@ -1,19 +1,28 @@
 import fsp from 'fs/promises'
 import sharp from 'sharp'
-import { initializeCanvas, readPsd, type Layer } from 'ag-psd'
+import type { Layer } from 'ag-psd'
 
-// Register pure-JS ImageData allocator for Node/Electron main process (no node-canvas needed)
-initializeCanvas(
-  () => {
-    throw new Error('Canvas not required when useImageData is true')
-  },
-  (width: number, height: number) =>
-    ({
-      width,
-      height,
-      data: new Uint8ClampedArray(width * height * 4)
-    }) as unknown as ImageData
-)
+// Lazy-load ag-psd on first PSD parse/render with pure-JS ImageData allocator (no node-canvas needed)
+let agPsdPromise: Promise<typeof import('ag-psd')> | null = null
+async function loadAgPsd(): Promise<typeof import('ag-psd')> {
+  if (!agPsdPromise) {
+    agPsdPromise = import('ag-psd').then((mod) => {
+      mod.initializeCanvas(
+        () => {
+          throw new Error('Canvas not required when useImageData is true')
+        },
+        (width: number, height: number) =>
+          ({
+            width,
+            height,
+            data: new Uint8ClampedArray(width * height * 4)
+          }) as unknown as ImageData
+      )
+      return mod
+    })
+  }
+  return agPsdPromise
+}
 
 const COLOR_MODE_NAMES: Record<number, string> = {
   0: 'Bitmap',
@@ -70,15 +79,52 @@ function toRgba8Buffer(data: Uint8ClampedArray | Uint8Array | Uint16Array | Floa
 const MAX_PSD_FULL_META_BYTES = 120 * 1024 * 1024 // 120MB: above this, read 26-byte header only during scan
 const MAX_PSD_RENDER_BYTES = 512 * 1024 * 1024 // 512MB safety ceiling for full in-memory buffer decode
 
-// Serialize heavy PSD buffer allocations so concurrent scanner/thumbnail/preview tasks never spike V8 heap together
-let psdQueueChain: Promise<void> = Promise.resolve()
-function withPsdLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = psdQueueChain.then(fn, fn)
-  psdQueueChain = next.then(
-    () => undefined,
-    () => undefined
-  )
-  return next
+// Serialize heavy PSD buffer allocations with priority queue so interactive previews preempt background scans
+let psdLockBusy = false
+const psdHighQueue: Array<() => void> = []
+const psdNormalQueue: Array<() => void> = []
+
+function withPsdLock<T>(fn: () => Promise<T>, priority: 'high' | 'normal' = 'normal'): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      psdLockBusy = true
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          const next = psdHighQueue.shift() ?? psdNormalQueue.shift()
+          if (next) next()
+          else psdLockBusy = false
+        })
+    }
+    if (!psdLockBusy) {
+      run()
+    } else if (priority === 'high') {
+      psdHighQueue.push(run)
+    } else {
+      psdNormalQueue.push(run)
+    }
+  })
+}
+
+function cropRgbaBuffer(
+  src: Buffer,
+  srcW: number,
+  cropLeft: number,
+  cropTop: number,
+  dstW: number,
+  dstH: number
+): Buffer {
+  if (cropLeft === 0 && cropTop === 0 && srcW === dstW && src.length >= dstW * dstH * 4) {
+    return src.subarray(0, dstW * dstH * 4)
+  }
+  const out = Buffer.allocUnsafe(dstW * dstH * 4)
+  const srcStride = srcW * 4
+  const dstStride = dstW * 4
+  for (let y = 0; y < dstH; y++) {
+    const srcStart = (cropTop + y) * srcStride + cropLeft * 4
+    src.copy(out, y * dstStride, srcStart, srcStart + dstStride)
+  }
+  return out
 }
 
 interface PsdFastHeader {
@@ -141,6 +187,7 @@ export async function extractPsdMetadata(filePath: string): Promise<PsdMetaInfo>
   }
   return withPsdLock(async () => {
     try {
+      const { readPsd } = await loadAgPsd()
       const buf = await fsp.readFile(filePath)
       const psd = readPsd(buf, {
         skipLayerImageData: true,
@@ -193,6 +240,7 @@ async function decodePsdPipeline(
     return { pipeline: null, width: hdr?.width ?? null, height: hdr?.height ?? null }
   }
 
+  const { readPsd } = await loadAgPsd()
   const buf = await fsp.readFile(filePath)
 
   // Fast path: read embedded composite image only
@@ -250,20 +298,10 @@ async function decodePsdPipeline(
     const visibleH = Math.min(lh - cropTop, canvasH - Math.max(0, top))
     if (visibleW <= 0 || visibleH <= 0) continue
 
-    let layerPipeline = sharp(toRgba8Buffer(imgData.data), {
-      raw: { width: lw, height: lh, channels: 4 }
-    })
-    if (cropLeft > 0 || cropTop > 0 || visibleW !== lw || visibleH !== lh) {
-      layerPipeline = layerPipeline.extract({
-        left: cropLeft,
-        top: cropTop,
-        width: visibleW,
-        height: visibleH
-      })
-    }
-    const pngLayer = await layerPipeline.png().toBuffer()
+    const layerBuf = cropRgbaBuffer(toRgba8Buffer(imgData.data), lw, cropLeft, cropTop, visibleW, visibleH)
     composites.push({
-      input: pngLayer,
+      input: layerBuf,
+      raw: { width: visibleW, height: visibleH, channels: 4 },
       left: Math.max(0, left),
       top: Math.max(0, top)
     })
@@ -273,7 +311,7 @@ async function decodePsdPipeline(
     return { pipeline: null, width: canvasW, height: canvasH }
   }
 
-  const compositedBuf = await sharp({
+  const compositedRaw = await sharp({
     create: {
       width: canvasW,
       height: canvasH,
@@ -282,10 +320,12 @@ async function decodePsdPipeline(
     }
   })
     .composite(composites)
-    .png()
+    .raw()
     .toBuffer()
 
-  const pipeline = sharp(compositedBuf).resize({
+  const pipeline = sharp(compositedRaw, {
+    raw: { width: canvasW, height: canvasH, channels: 4 }
+  }).resize({
     width: maxWidth,
     height: maxHeight,
     fit: 'inside',
@@ -304,7 +344,8 @@ export async function renderPsdToWebp(
   outputPath: string,
   maxWidth: number,
   maxHeight: number,
-  quality = 84
+  quality = 84,
+  priority: 'high' | 'normal' = 'normal'
 ): Promise<{ width: number | null; height: number | null; ok: boolean }> {
   return withPsdLock(async () => {
     try {
@@ -317,7 +358,7 @@ export async function renderPsdToWebp(
     } catch {
       return { width: null, height: null, ok: false }
     }
-  })
+  }, priority)
 }
 
 /**
@@ -332,5 +373,5 @@ export async function renderPsdToPngBuffer(filePath: string, maxDim = 2560): Pro
     } catch {
       return null
     }
-  })
+  }, 'high')
 }

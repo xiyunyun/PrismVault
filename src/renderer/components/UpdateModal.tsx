@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { AppLogo } from './AppLogo'
+import { SAFE_MARKDOWN_COMPONENTS } from '../utils/markdown'
 import { formatDateTime, formatFileSize } from '@shared/mediaTypes'
 import { getChangelogForVersion } from '@shared/changelog'
 
@@ -106,6 +107,8 @@ export const UpdateModal: React.FC = () => {
       onClick={closeUpdateModal}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl rounded-2xl border shadow-2xl overflow-hidden flex flex-col max-h-[84vh]"
         style={{
@@ -200,22 +203,7 @@ export const UpdateModal: React.FC = () => {
               }}
             >
               {release.notes ? (
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    a: ({ href, children }) => (
-                      <a
-                        href={href}
-                        onClick={(e) => {
-                          e.preventDefault()
-                          if (href) window.api.system.openExternalUrl(href)
-                        }}
-                      >
-                        {children}
-                      </a>
-                    )
-                  }}
-                >
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
                   {release.notes}
                 </ReactMarkdown>
               ) : (
@@ -479,6 +467,8 @@ export const WhatsNewModal: React.FC = () => {
       onClick={() => dismissWhatsNew()}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl rounded-2xl border shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
         style={{

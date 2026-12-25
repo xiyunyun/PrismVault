@@ -18,23 +18,45 @@
 
   function pickBestFromSrcset(srcset, baseUrl) {
     if (!srcset || typeof srcset !== 'string') return ''
-    const candidates = srcset
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const tokens = part.split(/\s+/)
-        const url = resolveAbsoluteUrl(tokens[0], baseUrl)
-        const descriptor = tokens[1] || '1x'
-        let score = 1
-        if (descriptor.endsWith('w')) {
-          score = parseFloat(descriptor) || 1
-        } else if (descriptor.endsWith('x')) {
-          score = (parseFloat(descriptor) || 1) * 1000
-        }
-        return { url, score }
-      })
-      .filter((c) => c.url && /^https?:\/\//i.test(c.url))
+    const candidates = []
+    const len = srcset.length
+    let i = 0
+
+    while (i < len) {
+      // Skip leading whitespace and commas
+      while (i < len && (srcset[i] === ',' || /\s/.test(srcset[i]))) i++
+      if (i >= len) break
+
+      // Read URL token: preserve internal commas (e.g. Cloudinary /w_800,q_auto/) and stop at whitespace or ", " / trailing ","
+      const urlStart = i
+      while (i < len && !/\s/.test(srcset[i])) {
+        if (srcset[i] === ',' && (i + 1 >= len || /\s/.test(srcset[i + 1]))) break
+        i++
+      }
+      const rawUrlToken = srcset.slice(urlStart, i).replace(/,+$/, '')
+
+      // Skip whitespace between URL and optional descriptor
+      while (i < len && /\s/.test(srcset[i])) i++
+
+      let descriptor = ''
+      if (i < len && srcset[i] !== ',') {
+        const descStart = i
+        while (i < len && srcset[i] !== ',') i++
+        descriptor = srcset.slice(descStart, i).trim()
+      }
+      if (i < len && srcset[i] === ',') i++
+
+      const url = resolveAbsoluteUrl(rawUrlToken, baseUrl)
+      if (!url || !/^https?:\/\//i.test(url)) continue
+
+      let score = 1
+      if (descriptor.endsWith('w')) {
+        score = parseFloat(descriptor) || 1
+      } else if (descriptor.endsWith('x')) {
+        score = (parseFloat(descriptor) || 1) * 1000
+      }
+      candidates.push({ url, score })
+    }
 
     if (candidates.length === 0) return ''
     candidates.sort((a, b) => b.score - a.score)
@@ -117,9 +139,11 @@
         const stem = masterMatch[1]
         const origPng = `https://${host}/img-original/${stem}.png`
         const origJpg = `https://${host}/img-original/${stem}.jpg`
+        const origGif = `https://${host}/img-original/${stem}.gif`
         const fullMaster = `https://${host}/img-master/${stem}_master1200.jpg`
         baseResult.url = origPng
         pushUniqueFallback(fallbackUrls, baseResult.url, origJpg)
+        pushUniqueFallback(fallbackUrls, baseResult.url, origGif)
         pushUniqueFallback(fallbackUrls, baseResult.url, fullMaster)
         pushUniqueFallback(fallbackUrls, baseResult.url, abs)
         baseResult.fallbackUrl = origJpg
@@ -128,17 +152,20 @@
       return baseResult
     }
 
-    // 3. 花瓣 Huaban (huaban.com / huabanimg.com) -> strip _fw / _sq thumbnail suffixes
+    // 3. 花瓣 Huaban (huaban.com / huabanimg.com) -> strip _fw / _sq thumbnail suffixes on pathname (preserves query strings cleanly)
     if (host.includes('huaban.com') || host.includes('huabanimg.com')) {
       baseResult.siteTag = '花瓣'
       baseResult.referer = 'https://huaban.com/'
-      const stripped = abs
+      const strippedPath = pathname
         .replace(/_(fw|sq|fwfh)\d+[a-z0-9_]*(\.[a-z0-9]+)?$/i, '')
         .replace(/\/(fw|sq)\/\d+.*$/i, '')
-      if (stripped !== abs && stripped.length > 20) {
-        baseResult.url = stripped
-        pushUniqueFallback(fallbackUrls, baseResult.url, abs)
-        baseResult.upgraded = true
+      if (strippedPath !== pathname && strippedPath.length > 4) {
+        const candidateUrl = `${u.origin}${strippedPath}`
+        if (candidateUrl !== abs) {
+          baseResult.url = candidateUrl
+          pushUniqueFallback(fallbackUrls, baseResult.url, abs)
+          baseResult.upgraded = true
+        }
       }
       return baseResult
     }
@@ -189,16 +216,19 @@
       return baseResult
     }
 
-    // 7. B站 Bilibili (hdslb.com / bilivideo.com) -> strip @...w_...h resize suffix + Referer
+    // 7. B站 Bilibili (hdslb.com / bilivideo.com) -> strip @...w_...h resize suffix on pathname + Referer
     if (host.endsWith('.hdslb.com') || host.includes('bilivideo.com') || host.includes('bilibili.com')) {
       baseResult.siteTag = 'B站'
       baseResult.referer = 'https://www.bilibili.com/'
       baseResult.preferDesktopDownload = true
-      const atIdx = abs.indexOf('@')
-      if (atIdx > 0 && /\.(jpg|jpeg|png|webp|gif)@/i.test(abs)) {
-        baseResult.url = abs.slice(0, atIdx)
-        pushUniqueFallback(fallbackUrls, baseResult.url, abs)
-        baseResult.upgraded = true
+      const m = /^(.+\.(?:jpg|jpeg|png|webp|gif|avif))@.+$/i.exec(pathname)
+      if (m && m[1]) {
+        const candidateUrl = `${u.origin}${m[1]}`
+        if (candidateUrl !== abs) {
+          baseResult.url = candidateUrl
+          pushUniqueFallback(fallbackUrls, baseResult.url, abs)
+          baseResult.upgraded = true
+        }
       }
       return baseResult
     }

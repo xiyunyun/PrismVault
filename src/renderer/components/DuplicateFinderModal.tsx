@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   CheckCircle2,
@@ -28,8 +28,18 @@ export const DuplicateFinderModal: React.FC = () => {
 
   const [loading, setLoading] = useState(false)
   const [mergingKey, setMergingKey] = useState<string | null>(null)
+  const mergingKeyRef = useRef<string | null>(null)
+  mergingKeyRef.current = mergingKey
   const [groups, setGroups] = useState<DuplicateGroup[]>([])
   const [keepByFp, setKeepByFp] = useState<Record<string, number>>({})
+
+  const handleAttemptClose = () => {
+    if (mergingKeyRef.current != null) {
+      showToast('正在清理重复文件，请等待完成后再关闭', 'info')
+      return
+    }
+    closeDuplicates()
+  }
 
   const scanDuplicates = async () => {
     setLoading(true)
@@ -57,7 +67,7 @@ export const DuplicateFinderModal: React.FC = () => {
     scanDuplicates().catch(() => undefined)
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !useLibraryStore.getState().confirmDialog) {
-        closeDuplicates()
+        handleAttemptClose()
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -155,9 +165,11 @@ export const DuplicateFinderModal: React.FC = () => {
   return (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-[3px] p-4"
-      onClick={closeDuplicates}
+      onClick={handleAttemptClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-4xl h-[660px] max-h-[88vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden"
         style={{
@@ -209,8 +221,9 @@ export const DuplicateFinderModal: React.FC = () => {
             )}
             <button
               type="button"
-              onClick={closeDuplicates}
-              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
+              disabled={mergingKey != null}
+              onClick={handleAttemptClose}
+              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
               <X className="w-4 h-4" />

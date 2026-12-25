@@ -6,7 +6,6 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { clipboard } from 'electron'
 import sharp from 'sharp'
-import { parseFile as parseAudioFile } from 'music-metadata'
 import {
   getClipboardDir,
   getDb,
@@ -19,7 +18,7 @@ import {
   createSourceRoot,
   getAssetById,
   getGroupById,
-  listSourceRoots,
+  listSourceRootPaths,
   shouldIncludeOtherFiles,
   updateSettings
 } from '../db/repositories'
@@ -223,14 +222,15 @@ function isPathWithinRoot(filePath: string, rootDir: string): boolean {
 
 function findContainingIndexedRoot(
   filePath: string,
-  clipDir: string
+  clipDir: string,
+  rootPaths?: Array<{ id: number; path: string }>
 ): { rootId: number; isClipDir: boolean } | null {
   const resolved = path.resolve(filePath)
   const resolvedClip = path.resolve(clipDir)
   if (isPathWithinRoot(resolved, resolvedClip)) {
     return { rootId: 0, isClipDir: true }
   }
-  const roots = listSourceRoots()
+  const roots = rootPaths ?? listSourceRootPaths()
   let bestMatch: { rootId: number; len: number } | null = null
   for (const r of roots) {
     const rp = path.resolve(r.path)
@@ -318,6 +318,7 @@ async function generateQuickPreviewForIncoming(
 
   if (mediaType === 'audio') {
     try {
+      const { parseFile: parseAudioFile } = await import('music-metadata')
       const meta = await parseAudioFile(filePath, { duration: false, skipCovers: false })
       const pic = meta.common.picture?.[0]
       if (pic?.data?.length) {
@@ -550,6 +551,7 @@ export async function inspectImportPaths(
   }
 
   const { destDir, isCustomGroupDir } = resolveImportDestination(targetGroupId)
+  const rootPaths = isCustomGroupDir ? [] : listSourceRootPaths()
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
   const conflicts: ImportConflictItem[] = []
   const seenConflictNames = new Set<string>()
@@ -561,7 +563,7 @@ export async function inspectImportPaths(
       if (path.dirname(path.resolve(f.filePath)).toLowerCase() === destDir.toLowerCase()) {
         continue
       }
-    } else if (findContainingIndexedRoot(f.filePath, destDir)) {
+    } else if (findContainingIndexedRoot(f.filePath, destDir, rootPaths)) {
       continue
     }
 
@@ -645,168 +647,167 @@ export async function commitClipboardImport(opts: {
   resolutions?: Record<string, ConflictResolution>
 }): Promise<ClipboardImportResult> {
   const { destDir, rootId, isCustomGroupDir } = resolveImportDestination(opts.targetGroupId)
-  if (isCustomGroupDir) {
-    watcherManager.suppressRoot(rootId, 3000)
-  }
+  return watcherManager.withSuppressedRoots([rootId], async () => {
+    const resultAssets: Asset[] = []
+    let importedCount = 0
+    let replacedCount = 0
+    let skippedCount = 0
 
-  const resultAssets: Asset[] = []
-  let importedCount = 0
-  let replacedCount = 0
-  let skippedCount = 0
+    const includeOther = shouldIncludeOtherFiles()
+    const db = getDb()
 
-  const includeOther = shouldIncludeOtherFiles()
-  const db = getDb()
+    if (Array.isArray(opts.filePaths) && opts.filePaths.length > 0) {
+      const rootPaths = isCustomGroupDir ? [] : listSourceRootPaths()
+      const replacedNamesInBatch = new Set<string>()
 
-  if (Array.isArray(opts.filePaths) && opts.filePaths.length > 0) {
-    const replacedNamesInBatch = new Set<string>()
+      for (const srcPath of opts.filePaths) {
+        try {
+          const resolvedSrc = path.resolve(srcPath)
+          if (!fs.existsSync(resolvedSrc) || !fs.statSync(resolvedSrc).isFile()) {
+            skippedCount++
+            continue
+          }
 
-    for (const srcPath of opts.filePaths) {
-      try {
-        const resolvedSrc = path.resolve(srcPath)
-        if (!fs.existsSync(resolvedSrc) || !fs.statSync(resolvedSrc).isFile()) {
-          skippedCount++
-          continue
-        }
+          const ext = normalizeExt(path.extname(resolvedSrc))
+          if (!includeOther && classifyExtension(ext) === 'other') {
+            skippedCount++
+            continue
+          }
 
-        const ext = normalizeExt(path.extname(resolvedSrc))
-        if (!includeOther && classifyExtension(ext) === 'other') {
-          skippedCount++
-          continue
-        }
+          const alreadyInDestDir = path.dirname(resolvedSrc).toLowerCase() === destDir.toLowerCase()
+          const indexedRootHit = isCustomGroupDir
+            ? alreadyInDestDir
+              ? { rootId, isClipDir: false }
+              : null
+            : findContainingIndexedRoot(resolvedSrc, destDir, rootPaths)
 
-        const alreadyInDestDir = path.dirname(resolvedSrc).toLowerCase() === destDir.toLowerCase()
-        const indexedRootHit = isCustomGroupDir
-          ? alreadyInDestDir
-            ? { rootId, isClipDir: false }
+          if (indexedRootHit) {
+            const existingRow = db
+              .prepare(`SELECT id, status FROM assets WHERE lower(file_path) = lower(?) LIMIT 1`)
+              .get(resolvedSrc) as { id: number; status: string } | undefined
+            if (existingRow) {
+              const eid = Number(existingRow.id)
+              if (existingRow.status === 'missing') {
+                db.prepare(`UPDATE assets SET status = 'active' WHERE id = ?`).run(eid)
+              }
+              if (opts.targetGroupId != null) {
+                assignAssetsToGroups([eid], [opts.targetGroupId])
+              }
+              const loaded = getAssetById(eid)
+              if (loaded) {
+                resultAssets.push(loaded)
+                importedCount++
+              }
+            } else {
+              const ownerRootId = indexedRootHit.isClipDir ? rootId : indexedRootHit.rootId
+              const indexed = await indexImportedFile(ownerRootId, resolvedSrc, opts.targetGroupId)
+              if (indexed) {
+                resultAssets.push(indexed)
+                importedCount++
+              }
+            }
+            continue
+          }
+
+          const fileName = path.basename(resolvedSrc)
+          const lowerName = fileName.toLowerCase()
+          const existing = !replacedNamesInBatch.has(lowerName)
+            ? findConflictingAsset(fileName, destDir, includeOther)
             : null
-          : findContainingIndexedRoot(resolvedSrc, destDir)
+          const resolution =
+            opts.resolutions?.[resolvedSrc.toLowerCase()] ?? opts.resolutions?.[srcPath.toLowerCase()]
 
-        if (indexedRootHit) {
-          const existingRow = db
-            .prepare(`SELECT id, status FROM assets WHERE lower(file_path) = lower(?) LIMIT 1`)
-            .get(resolvedSrc) as { id: number; status: string } | undefined
-          if (existingRow) {
-            const eid = Number(existingRow.id)
-            if (existingRow.status === 'missing') {
-              db.prepare(`UPDATE assets SET status = 'active' WHERE id = ?`).run(eid)
-            }
-            if (opts.targetGroupId != null) {
-              assignAssetsToGroups([eid], [opts.targetGroupId])
-            }
-            const loaded = getAssetById(eid)
-            if (loaded) {
-              resultAssets.push(loaded)
-              importedCount++
-            }
-          } else {
-            const ownerRootId = indexedRootHit.isClipDir ? rootId : indexedRootHit.rootId
-            const indexed = await indexImportedFile(ownerRootId, resolvedSrc, opts.targetGroupId)
-            if (indexed) {
-              resultAssets.push(indexed)
-              importedCount++
-            }
+          if (existing && resolution === 'skip') {
+            skippedCount++
+            continue
           }
-          continue
-        }
 
-        const fileName = path.basename(resolvedSrc)
-        const lowerName = fileName.toLowerCase()
-        const existing = !replacedNamesInBatch.has(lowerName)
-          ? findConflictingAsset(fileName, destDir, includeOther)
-          : null
-        const resolution =
-          opts.resolutions?.[resolvedSrc.toLowerCase()] ?? opts.resolutions?.[srcPath.toLowerCase()]
+          if (existing && resolution === 'replace') {
+            replacedNamesInBatch.add(lowerName)
+            const updated = await replaceExistingAssetFile(existing, resolvedSrc, opts.targetGroupId)
+            if (updated) {
+              resultAssets.push(updated)
+              replacedCount++
+            }
+            continue
+          }
 
-        if (existing && resolution === 'skip') {
+          // Default, 'keep_both', or intra-batch duplicate filename: copy to unique non-colliding path in destDir
+          const destPath = makeUniquePath(destDir, fileName)
+          await fsp.copyFile(resolvedSrc, destPath)
+          const srcStat = await fsp.stat(resolvedSrc)
+          await fsp.utimes(destPath, srcStat.atime, srcStat.mtime).catch(() => undefined)
+          const asset = await indexImportedFile(rootId, destPath, opts.targetGroupId)
+          if (asset) {
+            resultAssets.push(asset)
+            importedCount++
+          }
+        } catch {
           skippedCount++
-          continue
         }
+      }
 
-        if (existing && resolution === 'replace') {
-          replacedNamesInBatch.add(lowerName)
-          const updated = await replaceExistingAssetFile(existing, resolvedSrc, opts.targetGroupId)
-          if (updated) {
-            resultAssets.push(updated)
-            replacedCount++
-          }
-          continue
+      if (resultAssets.length === 0 && skippedCount === 0) {
+        return {
+          ok: false,
+          assets: [],
+          importedCount: 0,
+          replacedCount: 0,
+          skippedCount,
+          reason: '没有成功导入任何文件'
         }
+      }
 
-        // Default, 'keep_both', or intra-batch duplicate filename: copy to unique non-colliding path in destDir
-        const destPath = makeUniquePath(destDir, fileName)
-        await fsp.copyFile(resolvedSrc, destPath)
-        const srcStat = await fsp.stat(resolvedSrc)
-        await fsp.utimes(destPath, srcStat.atime, srcStat.mtime).catch(() => undefined)
-        const asset = await indexImportedFile(rootId, destPath, opts.targetGroupId)
-        if (asset) {
-          resultAssets.push(asset)
-          importedCount++
-        }
-      } catch {
-        skippedCount++
+      return {
+        ok: true,
+        assets: resultAssets,
+        importedCount,
+        replacedCount,
+        skippedCount
       }
     }
 
-    if (resultAssets.length === 0 && skippedCount === 0) {
+    // Direct bitmap image import
+    const nativeImg = clipboard.readImage()
+    if (!nativeImg || nativeImg.isEmpty()) {
       return {
         ok: false,
         assets: [],
         importedCount: 0,
         replacedCount: 0,
-        skippedCount,
-        reason: '没有成功导入任何文件'
+        skippedCount: 0,
+        reason: '剪贴板中没有可导入的图片'
       }
     }
 
+    const pngBuf = nativeImg.toPNG()
+    if (!pngBuf || pngBuf.length === 0) {
+      return {
+        ok: false,
+        assets: [],
+        importedCount: 0,
+        replacedCount: 0,
+        skippedCount: 0,
+        reason: '无法解码剪贴板图片数据'
+      }
+    }
+
+    const destPath = makeUniquePath(destDir, formatTimestampName())
+    await fsp.writeFile(destPath, pngBuf)
+    const asset = await indexImportedFile(rootId, destPath, opts.targetGroupId)
+    if (asset) {
+      resultAssets.push(asset)
+      importedCount = 1
+    }
+
     return {
-      ok: true,
+      ok: resultAssets.length > 0,
       assets: resultAssets,
       importedCount,
-      replacedCount,
-      skippedCount
-    }
-  }
-
-  // Direct bitmap image import
-  const nativeImg = clipboard.readImage()
-  if (!nativeImg || nativeImg.isEmpty()) {
-    return {
-      ok: false,
-      assets: [],
-      importedCount: 0,
       replacedCount: 0,
-      skippedCount: 0,
-      reason: '剪贴板中没有可导入的图片'
+      skippedCount: 0
     }
-  }
-
-  const pngBuf = nativeImg.toPNG()
-  if (!pngBuf || pngBuf.length === 0) {
-    return {
-      ok: false,
-      assets: [],
-      importedCount: 0,
-      replacedCount: 0,
-      skippedCount: 0,
-      reason: '无法解码剪贴板图片数据'
-    }
-  }
-
-  const destPath = makeUniquePath(destDir, formatTimestampName())
-  await fsp.writeFile(destPath, pngBuf)
-  const asset = await indexImportedFile(rootId, destPath, opts.targetGroupId)
-  if (asset) {
-    resultAssets.push(asset)
-    importedCount = 1
-  }
-
-  return {
-    ok: resultAssets.length > 0,
-    assets: resultAssets,
-    importedCount,
-    replacedCount: 0,
-    skippedCount: 0
-  }
+  }, 3000)
 }
 
 export async function getClipboardStats(): Promise<ClipboardStats> {
@@ -844,34 +845,6 @@ export async function migrateClipboardDir(targetDir: string, isResetToDefault = 
   const newDir = path.resolve(isResetToDefault ? getDefaultClipboardDir() : targetDir)
   fs.mkdirSync(newDir, { recursive: true })
 
-  let movedCount = 0
-  let failedCount = 0
-  const movedMap = new Map<string, string>()
-
-  if (oldDir.toLowerCase() !== newDir.toLowerCase() && fs.existsSync(oldDir)) {
-    const entries = await fsp.readdir(oldDir, { withFileTypes: true }).catch(() => [] as fs.Dirent[])
-    for (const entry of entries) {
-      if (!entry.isFile()) continue
-      const src = path.join(oldDir, entry.name)
-      const dst = makeUniquePath(newDir, entry.name)
-      try {
-        await fsp.copyFile(src, dst)
-        const srcStat = await fsp.stat(src)
-        const dstStat = await fsp.stat(dst)
-        if (dstStat.size === srcStat.size) {
-          await fsp.utimes(dst, srcStat.atime, srcStat.mtime).catch(() => undefined)
-          await fsp.unlink(src).catch(() => undefined)
-          movedMap.set(src.toLowerCase(), dst)
-          movedCount++
-        } else {
-          failedCount++
-        }
-      } catch {
-        failedCount++
-      }
-    }
-  }
-
   const db = getDb()
   const existingOldRoot = db.prepare('SELECT id FROM source_roots WHERE lower(path) = lower(?)').get(oldDir) as
     | { id: number }
@@ -880,34 +853,70 @@ export async function migrateClipboardDir(targetDir: string, isResetToDefault = 
     | { id: number }
     | undefined
 
-  db.exec('BEGIN')
-  try {
-    let targetRootId: number | null = existingNewRoot ? Number(existingNewRoot.id) : null
-    if (existingOldRoot) {
-      if (targetRootId && targetRootId !== Number(existingOldRoot.id)) {
-        db.prepare('UPDATE assets SET root_id = ? WHERE root_id = ?').run(targetRootId, existingOldRoot.id)
-        db.prepare('DELETE FROM source_roots WHERE id = ?').run(existingOldRoot.id)
-      } else {
-        db.prepare('UPDATE source_roots SET path = ? WHERE id = ?').run(newDir, existingOldRoot.id)
-        targetRootId = Number(existingOldRoot.id)
+  const suppressIds: number[] = []
+  if (existingOldRoot) suppressIds.push(Number(existingOldRoot.id))
+  if (existingNewRoot) suppressIds.push(Number(existingNewRoot.id))
+
+  return watcherManager.withSuppressedRoots(suppressIds, async () => {
+    let movedCount = 0
+    let failedCount = 0
+    const movedMap = new Map<string, string>()
+
+    if (oldDir.toLowerCase() !== newDir.toLowerCase() && fs.existsSync(oldDir)) {
+      const entries = await fsp.readdir(oldDir, { withFileTypes: true }).catch(() => [] as fs.Dirent[])
+      for (const entry of entries) {
+        if (!entry.isFile()) continue
+        const src = path.join(oldDir, entry.name)
+        const dst = makeUniquePath(newDir, entry.name)
+        try {
+          await fsp.copyFile(src, dst)
+          const srcStat = await fsp.stat(src)
+          const dstStat = await fsp.stat(dst)
+          if (dstStat.size === srcStat.size) {
+            await fsp.utimes(dst, srcStat.atime, srcStat.mtime).catch(() => undefined)
+            await fsp.unlink(src).catch(() => undefined)
+            movedMap.set(src.toLowerCase(), dst)
+            movedCount++
+          } else {
+            await fsp.unlink(dst).catch(() => undefined)
+            failedCount++
+          }
+        } catch {
+          await fsp.unlink(dst).catch(() => undefined)
+          failedCount++
+        }
       }
     }
 
-    if (movedMap.size > 0) {
-      const updateAssetPath = db.prepare('UPDATE assets SET file_path = ?, file_name = ? WHERE lower(file_path) = ?')
-      for (const [oldLower, newAbs] of movedMap.entries()) {
-        updateAssetPath.run(newAbs, path.basename(newAbs), oldLower)
+    db.exec('BEGIN')
+    try {
+      let targetRootId: number | null = existingNewRoot ? Number(existingNewRoot.id) : null
+      if (existingOldRoot) {
+        if (targetRootId && targetRootId !== Number(existingOldRoot.id)) {
+          db.prepare('UPDATE assets SET root_id = ? WHERE root_id = ?').run(targetRootId, existingOldRoot.id)
+          db.prepare('DELETE FROM source_roots WHERE id = ?').run(existingOldRoot.id)
+        } else {
+          db.prepare('UPDATE source_roots SET path = ? WHERE id = ?').run(newDir, existingOldRoot.id)
+          targetRootId = Number(existingOldRoot.id)
+        }
       }
+
+      if (movedMap.size > 0) {
+        const updateAssetPath = db.prepare('UPDATE assets SET file_path = ?, file_name = ? WHERE lower(file_path) = ?')
+        for (const [oldLower, newAbs] of movedMap.entries()) {
+          updateAssetPath.run(newAbs, path.basename(newAbs), oldLower)
+        }
+      }
+
+      db.exec('COMMIT')
+    } catch (err) {
+      db.exec('ROLLBACK')
+      throw err
     }
 
-    db.exec('COMMIT')
-  } catch (err) {
-    db.exec('ROLLBACK')
-    throw err
-  }
+    setClipboardDir(isResetToDefault ? '' : newDir)
+    updateSettings({ clipboardDir: isResetToDefault ? '' : newDir })
 
-  setClipboardDir(isResetToDefault ? '' : newDir)
-  updateSettings({ clipboardDir: isResetToDefault ? '' : newDir })
-
-  return { oldDir, newDir, movedCount, failedCount }
+    return { oldDir, newDir, movedCount, failedCount }
+  }, 3000)
 }

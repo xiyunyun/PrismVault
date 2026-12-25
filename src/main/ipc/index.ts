@@ -21,6 +21,7 @@ import {
   batchClearNotes,
   convertSourceRootToGroups,
   createSourceRoot,
+  DEFAULT_SETTINGS,
   deleteAssetsByIds,
   deleteSourceRoot,
   findDuplicateAssetGroups,
@@ -90,7 +91,7 @@ import {
   syncTrayPresence,
   syncWindowAppearance
 } from '../index'
-import { invalidateMediaProtocolCache } from '../protocol'
+import { invalidateMediaProtocolCache, resolveSafeThumbPath } from '../protocol'
 import { cloudUpdater, getAppInfo } from '../updater'
 import { getBrowserExtensionDir, webClipperBridge } from '../bridge/webClipperServer'
 import { trashItemsBatch } from '../utils/batchTrash'
@@ -108,16 +109,25 @@ import type {
 
 const MAX_TEXT_READ_BYTES = 512 * 1024 // 512KB
 const THUMB_FILE_PATTERN = /^(?:preview_)?\d+(?:_\d+)?\.webp$/i
+const ALLOWED_SETTING_KEYS = new Set(Object.keys(DEFAULT_SETTINGS))
 
 async function migrateThumbCacheFiles(oldDir: string, newDir: string): Promise<MoveThumbCacheResult> {
   const resolvedOld = path.resolve(oldDir)
   const resolvedNew = path.resolve(newDir)
+  const oldLower = resolvedOld.toLowerCase()
+  const newLower = resolvedNew.toLowerCase()
+  const oldPrefix = oldLower.endsWith(path.sep) ? oldLower : oldLower + path.sep
+  const newPrefix = newLower.endsWith(path.sep) ? newLower : newLower + path.sep
+  if (oldLower !== newLower && (newLower.startsWith(oldPrefix) || oldLower.startsWith(newPrefix))) {
+    throw new Error('不能将缩略图缓存目录移动到当前目录的子目录或父目录中，请选择其他独立目录')
+  }
   ensureThumbSubdirs(resolvedNew)
 
   let movedCount = 0
   let failedCount = 0
 
-  if (resolvedOld.toLowerCase() !== resolvedNew.toLowerCase() && fs.existsSync(resolvedOld)) {
+  if (oldLower !== newLower && fs.existsSync(resolvedOld)) {
+    const tasks: Array<{ src: string; dst: string }> = []
     const subPaths = ['', ...THUMB_SUBDIRS]
     for (const sub of subPaths) {
       const srcDir = sub ? path.join(resolvedOld, sub) : resolvedOld
@@ -127,8 +137,16 @@ async function migrateThumbCacheFiles(oldDir: string, newDir: string): Promise<M
       const entries = await fsp.readdir(srcDir).catch(() => [] as string[])
       for (const name of entries) {
         if (!THUMB_FILE_PATTERN.test(name)) continue
-        const src = path.join(srcDir, name)
-        const dst = path.join(dstDir, name)
+        tasks.push({ src: path.join(srcDir, name), dst: path.join(dstDir, name) })
+      }
+    }
+
+    const MIGRATE_CONCURRENCY = 16
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < tasks.length) {
+        const idx = cursor++
+        const { src, dst } = tasks[idx]
         try {
           // Cross-drive safe move: copy first, then unlink old file
           await fsp.copyFile(src, dst)
@@ -139,6 +157,9 @@ async function migrateThumbCacheFiles(oldDir: string, newDir: string): Promise<M
         }
       }
     }
+    await Promise.all(
+      Array.from({ length: Math.min(MIGRATE_CONCURRENCY, Math.max(1, tasks.length)) }, () => worker())
+    )
   }
 
   return {
@@ -149,8 +170,8 @@ async function migrateThumbCacheFiles(oldDir: string, newDir: string): Promise<M
   }
 }
 
-function broadcast(channel: string, payload?: unknown): void {
-  if (channel === 'event:assets-changed') {
+function broadcast(channel: string, payload?: unknown, opts?: { invalidateProtocol?: boolean }): void {
+  if (opts?.invalidateProtocol) {
     invalidateMediaProtocolCache()
   }
   for (const win of BrowserWindow.getAllWindows()) {
@@ -276,7 +297,7 @@ async function cleanupThumbsForAssetIds(ids: number[]): Promise<number> {
 export function registerIpcHandlers(): void {
   // Wire backend events to renderer
   indexScanner.onProgress((progress) => broadcast('event:scan-progress', progress))
-  indexScanner.onAssetsChanged(() => broadcast('event:assets-changed'))
+  indexScanner.onAssetsChanged(() => broadcast('event:assets-changed', undefined, { invalidateProtocol: true }))
   thumbnailQueue.onReady((payload) => broadcast('event:thumb-ready', payload))
   thumbnailQueue.onProgress((progress) => broadcast('event:thumb-progress', progress))
   cloudUpdater.onStateChange((state) => broadcast('event:update-state', state))
@@ -353,7 +374,7 @@ export function registerIpcHandlers(): void {
 
     const removedThumbs = shouldDeleteThumbs && thumbRefs.length > 0 ? await cleanupThumbsForRefs(thumbRefs) : 0
 
-    broadcast('event:assets-changed')
+    broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     return { removedThumbs, trashedFiles }
   })
 
@@ -419,7 +440,7 @@ export function registerIpcHandlers(): void {
       await cleanupThumbsForAssetIds(targetIds)
     }
     const removed = removeMissingAssets(ids)
-    broadcast('event:assets-changed')
+    broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     return removed
   })
 
@@ -429,65 +450,63 @@ export function registerIpcHandlers(): void {
 
     // Suppress chokidar watcher storms on affected roots during bulk Recycle Bin moves
     const touchedRootIds = new Set(items.map((a) => a.rootId))
-    for (const rid of touchedRootIds) {
-      watcherManager.suppressRoot(rid)
-    }
-
     const total = items.length
     let lastEmit = 0
     broadcast('event:trash-progress', { running: true, processed: 0, total, phase: 'trashing' })
 
-    try {
-      const batchRes = await trashItemsBatch(
-        items.map((a) => a.filePath),
-        (processed, batchTotal) => {
-          const now = Date.now()
-          if (now - lastEmit >= 70 || processed >= batchTotal) {
-            lastEmit = now
-            broadcast('event:trash-progress', {
-              running: true,
-              processed: Math.min(total, processed),
-              total,
-              phase: 'trashing'
-            })
+    return watcherManager.withSuppressedRoots(touchedRootIds, async () => {
+      try {
+        const batchRes = await trashItemsBatch(
+          items.map((a) => a.filePath),
+          (processed, batchTotal) => {
+            const now = Date.now()
+            if (now - lastEmit >= 70 || processed >= batchTotal) {
+              lastEmit = now
+              broadcast('event:trash-progress', {
+                running: true,
+                processed: Math.min(total, processed),
+                total,
+                phase: 'trashing'
+              })
+            }
+          }
+        )
+
+        const norm = (p: string) => {
+          const r = path.resolve(p)
+          return process.platform === 'win32' ? r.toLowerCase() : r
+        }
+
+        const trashedIds: number[] = []
+        const trashedThumbRefs: Array<{ id: number; thumbPath: string | null }> = []
+        const failed: string[] = []
+
+        for (const asset of items) {
+          const key = norm(asset.filePath)
+          if (batchRes.failed.has(key)) {
+            failed.push(asset.fileName)
+          } else {
+            trashedIds.push(asset.id)
+            trashedThumbRefs.push({ id: asset.id, thumbPath: asset.thumbPath })
           }
         }
-      )
 
-      const norm = (p: string) => {
-        const r = path.resolve(p)
-        return process.platform === 'win32' ? r.toLowerCase() : r
-      }
-
-      const trashedIds: number[] = []
-      const trashedThumbRefs: Array<{ id: number; thumbPath: string | null }> = []
-      const failed: string[] = []
-
-      for (const asset of items) {
-        const key = norm(asset.filePath)
-        if (batchRes.failed.has(key)) {
-          failed.push(asset.fileName)
-        } else {
-          trashedIds.push(asset.id)
-          trashedThumbRefs.push({ id: asset.id, thumbPath: asset.thumbPath })
+        if (trashedIds.length > 0) {
+          broadcast('event:trash-progress', {
+            running: true,
+            processed: total,
+            total,
+            phase: 'cleaning'
+          })
+          await cleanupThumbsForRefs(trashedThumbRefs)
+          deleteAssetsByIds(trashedIds)
+          broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
         }
+        return { trashed: trashedIds.length, failed }
+      } finally {
+        broadcast('event:trash-progress', { running: false, processed: 0, total: 0, phase: 'trashing' })
       }
-
-      if (trashedIds.length > 0) {
-        broadcast('event:trash-progress', {
-          running: true,
-          processed: total,
-          total,
-          phase: 'cleaning'
-        })
-        await cleanupThumbsForRefs(trashedThumbRefs)
-        deleteAssetsByIds(trashedIds)
-        broadcast('event:assets-changed')
-      }
-      return { trashed: trashedIds.length, failed }
-    } finally {
-      broadcast('event:trash-progress', { running: false, processed: 0, total: 0, phase: 'trashing' })
-    }
+    })
   })
 
   ipcMain.handle('assets:readTextContent', async (_e, id: number): Promise<TextContentResult> => {
@@ -606,7 +625,7 @@ export function registerIpcHandlers(): void {
       deleteAssetsByIds(trashedAssetIds)
     }
     if (publicResult.converted > 0 || trashedAssetIds.length > 0) {
-      broadcast('event:assets-changed')
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     }
     return publicResult
   })
@@ -618,7 +637,7 @@ export function registerIpcHandlers(): void {
       deleteAssetsByIds(trashedAssetIds)
     }
     if (publicResult.resized > 0 || trashedAssetIds.length > 0) {
-      broadcast('event:assets-changed')
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     }
     return publicResult
   })
@@ -802,50 +821,49 @@ export function registerIpcHandlers(): void {
 
       if (toTrash.length > 0) {
         const touchedRootIds = new Set(toTrash.map((a) => a.rootId))
-        for (const rid of touchedRootIds) {
-          watcherManager.suppressRoot(rid)
-        }
         const total = toTrash.length
         let lastEmit = 0
         broadcast('event:trash-progress', { running: true, processed: 0, total, phase: 'trashing' })
-        try {
-          const batchRes = await trashItemsBatch(
-            toTrash.map((a) => a.filePath),
-            (processed, batchTotal) => {
-              const now = Date.now()
-              if (now - lastEmit >= 70 || processed >= batchTotal) {
-                lastEmit = now
-                broadcast('event:trash-progress', {
-                  running: true,
-                  processed: Math.min(total, processed),
-                  total,
-                  phase: 'trashing'
-                })
+        await watcherManager.withSuppressedRoots(touchedRootIds, async () => {
+          try {
+            const batchRes = await trashItemsBatch(
+              toTrash.map((a) => a.filePath),
+              (processed, batchTotal) => {
+                const now = Date.now()
+                if (now - lastEmit >= 70 || processed >= batchTotal) {
+                  lastEmit = now
+                  broadcast('event:trash-progress', {
+                    running: true,
+                    processed: Math.min(total, processed),
+                    total,
+                    phase: 'trashing'
+                  })
+                }
+              }
+            )
+            const norm = (p: string) => {
+              const r = path.resolve(p)
+              return process.platform === 'win32' ? r.toLowerCase() : r
+            }
+            for (const asset of toTrash) {
+              if (batchRes.failed.has(norm(asset.filePath))) {
+                failed.push(asset.fileName)
+              } else {
+                removedIds.push(asset.id)
+                removedThumbRefs.push({ id: asset.id, thumbPath: asset.thumbPath })
               }
             }
-          )
-          const norm = (p: string) => {
-            const r = path.resolve(p)
-            return process.platform === 'win32' ? r.toLowerCase() : r
+          } finally {
+            broadcast('event:trash-progress', { running: false, processed: 0, total: 0, phase: 'trashing' })
           }
-          for (const asset of toTrash) {
-            if (batchRes.failed.has(norm(asset.filePath))) {
-              failed.push(asset.fileName)
-            } else {
-              removedIds.push(asset.id)
-              removedThumbRefs.push({ id: asset.id, thumbPath: asset.thumbPath })
-            }
-          }
-        } finally {
-          broadcast('event:trash-progress', { running: false, processed: 0, total: 0, phase: 'trashing' })
-        }
+        })
       }
 
       if (removedIds.length > 0) {
         await cleanupThumbsForRefs(removedThumbRefs)
         deleteAssetsByIds(removedIds)
       }
-      broadcast('event:assets-changed')
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
       return { removed: removedIds.length, failed }
     }
   )
@@ -950,10 +968,18 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle('settings:update', async (_e, patch: Partial<AppSettings>) => {
+    const filteredPatch: Partial<AppSettings> = {}
+    if (patch && typeof patch === 'object') {
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined && ALLOWED_SETTING_KEYS.has(k)) {
+          ;(filteredPatch as Record<string, unknown>)[k] = v
+        }
+      }
+    }
     const safePatch: Partial<AppSettings> =
-      patch.backdropStyle !== undefined
-        ? { ...patch, backdropStyle: resolveEffectiveBackdropStyle(patch.backdropStyle) }
-        : patch
+      filteredPatch.backdropStyle !== undefined
+        ? { ...filteredPatch, backdropStyle: resolveEffectiveBackdropStyle(filteredPatch.backdropStyle) }
+        : filteredPatch
     const updated = updateSettings(safePatch)
     const effectiveBackdrop = resolveEffectiveBackdropStyle(updated.backdropStyle)
     const normalized =
@@ -1023,7 +1049,7 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle('settings:clearThumbCache', async () => {
-    thumbnailQueue.clear()
+    await thumbnailQueue.clearAndDrain()
     const cacheDir = getThumbCacheDir()
     const dirsToClear = [cacheDir, ...THUMB_SUBDIRS.map((sub) => path.join(cacheDir, sub))]
     for (const dir of dirsToClear) {
@@ -1039,7 +1065,7 @@ export function registerIpcHandlers(): void {
       }
     }
     getDb().prepare('UPDATE assets SET thumb_path = NULL').run()
-    broadcast('event:assets-changed')
+    broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
   })
 
   ipcMain.handle('settings:pickAndMoveThumbCacheDir', async (): Promise<MoveThumbCacheResult | null> => {
@@ -1055,11 +1081,11 @@ export function registerIpcHandlers(): void {
     const oldDir = path.resolve(getThumbCacheDir())
     if (chosen.toLowerCase() === oldDir.toLowerCase()) return null
 
-    thumbnailQueue.clear()
+    await thumbnailQueue.clearAndDrain()
     const result = await migrateThumbCacheFiles(oldDir, chosen)
     setThumbCacheDir(chosen)
     updateSettings({ thumbCacheDir: chosen })
-    broadcast('event:assets-changed')
+    broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     return result
   })
 
@@ -1071,11 +1097,11 @@ export function registerIpcHandlers(): void {
       return null
     }
 
-    thumbnailQueue.clear()
+    await thumbnailQueue.clearAndDrain()
     const result = await migrateThumbCacheFiles(oldDir, defaultDir)
     setThumbCacheDir('')
     updateSettings({ thumbCacheDir: '' })
-    broadcast('event:assets-changed')
+    broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     return result
   })
 
@@ -1101,8 +1127,8 @@ export function registerIpcHandlers(): void {
       filters: [{ name: 'SQLite Database', extensions: ['db'] }]
     })
     if (res.canceled || !res.filePath) return null
-    getDb().exec('PRAGMA wal_checkpoint(TRUNCATE);')
-    await fsp.copyFile(getDbPath(), res.filePath)
+    await fsp.unlink(res.filePath).catch(() => undefined)
+    getDb().prepare('VACUUM INTO ?').run(res.filePath)
     return res.filePath
   })
 
@@ -1295,8 +1321,8 @@ export function registerIpcHandlers(): void {
     let iconImg: Electron.NativeImage | null = null
     const cleanThumb = stripThumbVersion(thumbPath)
     if (cleanThumb) {
-      const thumbFull = path.join(getThumbCacheDir(), cleanThumb)
-      if (fs.existsSync(thumbFull)) {
+      const thumbFull = resolveSafeThumbPath(cleanThumb)
+      if (thumbFull && fs.existsSync(thumbFull)) {
         try {
           const loaded = nativeImage.createFromBuffer(fs.readFileSync(thumbFull))
           if (!loaded.isEmpty()) {
@@ -1405,7 +1431,7 @@ export function registerIpcHandlers(): void {
     ) => {
       const res = await commitClipboardImport(opts)
       if (res.ok) {
-        broadcast('event:assets-changed')
+        broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
       }
       return res
     }
@@ -1426,7 +1452,7 @@ export function registerIpcHandlers(): void {
     if (chosen.toLowerCase() === current.dir.toLowerCase()) return null
 
     const result = await migrateClipboardDir(chosen, false)
-    broadcast('event:assets-changed')
+    broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     return result
   })
 
@@ -1434,7 +1460,7 @@ export function registerIpcHandlers(): void {
     const current = await getClipboardStats()
     if (!current.isCustom) return null
     const result = await migrateClipboardDir('', true)
-    broadcast('event:assets-changed')
+    broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     return result
   })
 
@@ -1465,7 +1491,7 @@ export function registerIpcHandlers(): void {
       const result = await migrateFromEagle(opts, (progress) => {
         broadcast('event:eagle-progress', progress)
       })
-      broadcast('event:assets-changed')
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
       return result
     }
   )

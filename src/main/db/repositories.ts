@@ -86,8 +86,23 @@ function chunkArray<T>(arr: readonly T[], chunkSize = 900): T[][] {
 
 // ===================== Settings =====================
 
+let settingsCache: AppSettings | null = null
+let settingsCacheDb: ReturnType<typeof getDb> | null = null
+
+export function invalidateSettingsCache(): void {
+  settingsCache = null
+  settingsCacheDb = null
+}
+
+function escapeSqlLike(val: string): string {
+  return val.replace(/[\\%_]/g, '\\$&')
+}
+
 export function getAllSettings(): AppSettings {
   const db = getDb()
+  if (settingsCache && settingsCacheDb === db) {
+    return { ...settingsCache }
+  }
   const rows = db.prepare('SELECT key, value FROM app_settings').all() as Array<{ key: string; value: string }>
   const merged: Record<string, unknown> = { ...DEFAULT_SETTINGS }
   for (const row of rows) {
@@ -97,32 +112,34 @@ export function getAllSettings(): AppSettings {
       merged[row.key] = row.value
     }
   }
-  return merged as unknown as AppSettings
+  settingsCache = merged as unknown as AppSettings
+  settingsCacheDb = db
+  return { ...settingsCache }
 }
 
 export function shouldIncludeOtherFiles(): boolean {
-  const db = getDb()
-  const row = db.prepare(`SELECT value FROM app_settings WHERE key = 'includeOtherFiles'`).get() as
-    | { value: string }
-    | undefined
-  if (!row) return DEFAULT_SETTINGS.includeOtherFiles
-  try {
-    return Boolean(JSON.parse(row.value))
-  } catch {
-    return row.value === 'true'
-  }
+  return Boolean(getAllSettings().includeOtherFiles)
 }
 
 export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   const db = getDb()
+  const allowedKeys = new Set(Object.keys(DEFAULT_SETTINGS))
   const stmt = db.prepare(
     'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   )
-  for (const [k, v] of Object.entries(patch)) {
-    if (v !== undefined) {
-      stmt.run(k, JSON.stringify(v))
+  db.exec('BEGIN')
+  try {
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined && allowedKeys.has(k)) {
+        stmt.run(k, JSON.stringify(v))
+      }
     }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
   }
+  invalidateSettingsCache()
   return getAllSettings()
 }
 
@@ -160,6 +177,12 @@ function mapSourceRow(row: SourceRootRow): SourceRoot {
     assetCount: Number(row.asset_count ?? 0),
     isClipboardRoot: rowPathNorm === clipDirNorm
   }
+}
+
+export function listSourceRootPaths(): Array<{ id: number; path: string }> {
+  const db = getDb()
+  const rows = db.prepare('SELECT id, path FROM source_roots').all() as Array<{ id: number; path: string }>
+  return rows.map((r) => ({ id: Number(r.id), path: r.path }))
 }
 
 export function listSourceRoots(): SourceRoot[] {
@@ -630,7 +653,9 @@ export function rewritePathsAfterDirMove(oldDir: string, newDir: string, newRoot
     .prepare('SELECT id, linked_dir_path FROM groups WHERE linked_dir_path IS NOT NULL')
     .all() as Array<{ id: number; linked_dir_path: string }>
 
-  const assetRows = db.prepare('SELECT id, file_path FROM assets').all() as Array<{ id: number; file_path: string }>
+  const assetRows = db
+    .prepare(`SELECT id, file_path FROM assets WHERE LOWER(file_path) LIKE ? ESCAPE '\\'`)
+    .all(`${escapeSqlLike(oldPrefixLower)}%`) as Array<{ id: number; file_path: string }>
 
   db.exec('BEGIN')
   try {
@@ -717,7 +742,9 @@ export function getAssetIdsUnderDir(dirPath: string): number[] {
   const db = getDb()
   const resolvedDir = path.resolve(dirPath).toLowerCase()
   const prefix = resolvedDir.endsWith(path.sep) ? resolvedDir : resolvedDir + path.sep
-  const rows = db.prepare('SELECT id, file_path FROM assets').all() as Array<{ id: number; file_path: string }>
+  const rows = db
+    .prepare(`SELECT id, file_path FROM assets WHERE LOWER(file_path) LIKE ? ESCAPE '\\'`)
+    .all(`${escapeSqlLike(prefix)}%`) as Array<{ id: number; file_path: string }>
   const matched: number[] = []
   for (const r of rows) {
     if (path.resolve(r.file_path).toLowerCase().startsWith(prefix)) {
@@ -901,46 +928,72 @@ export function getGroupPreviewThumbs(
   const includeOther = shouldIncludeOtherFiles()
   const limit = Math.max(1, Math.min(8, Math.floor(limitPerGroup || 4)))
 
-  const stmt = db.prepare(
-    `WITH RECURSIVE tree(id) AS (
-       SELECT ?
-       UNION ALL
-       SELECT g.id FROM groups g JOIN tree t ON g.parent_id = t.id
-     )
-     SELECT a.id, a.thumb_path, a.media_type, a.file_name
-     FROM assets a
-     WHERE a.status = 'active'
-       ${includeOther ? '' : "AND a.media_type != 'other'"}
-       AND EXISTS (
-         SELECT 1 FROM asset_groups ag
-         WHERE ag.asset_id = a.id AND ag.group_id IN (SELECT id FROM tree)
-       )
-     ORDER BY
-       CASE
-         WHEN a.thumb_path IS NOT NULL THEN 0
-         WHEN a.media_type = 'image' THEN 1
-         ELSE 2
-       END ASC,
-       a.indexed_at DESC,
-       a.id DESC
-     LIMIT ?`
-  )
-
+  const validIds: number[] = []
+  const seen = new Set<number>()
   for (const rawId of groupIds) {
     const gid = Number(rawId)
-    if (!Number.isFinite(gid)) continue
-    const rows = stmt.all(gid, limit) as Array<{
+    if (!Number.isFinite(gid) || seen.has(gid)) continue
+    seen.add(gid)
+    validIds.push(gid)
+    result[gid] = []
+  }
+  if (validIds.length === 0) return result
+
+  for (const idChunk of chunkArray(validIds, 400)) {
+    const placeholders = idChunk.map(() => '?').join(',')
+    const rows = db
+      .prepare(
+        `WITH RECURSIVE group_desc(root_gid, gid) AS (
+           SELECT id, id FROM groups WHERE id IN (${placeholders})
+           UNION ALL
+           SELECT gd.root_gid, g.id FROM groups g JOIN group_desc gd ON g.parent_id = gd.gid
+         ),
+         distinct_pairs AS (
+           SELECT DISTINCT gd.root_gid, ag.asset_id
+           FROM group_desc gd
+           JOIN asset_groups ag ON ag.group_id = gd.gid
+         ),
+         ranked AS (
+           SELECT
+             dp.root_gid,
+             a.id,
+             a.thumb_path,
+             a.media_type,
+             a.file_name,
+             ROW_NUMBER() OVER (
+               PARTITION BY dp.root_gid
+               ORDER BY
+                 CASE WHEN a.thumb_path IS NOT NULL THEN 0 WHEN a.media_type = 'image' THEN 1 ELSE 2 END ASC,
+                 a.indexed_at DESC,
+                 a.id DESC
+             ) AS rn
+           FROM distinct_pairs dp
+           JOIN assets a ON a.id = dp.asset_id
+           WHERE a.status = 'active' ${includeOther ? '' : "AND a.media_type != 'other'"}
+         )
+         SELECT root_gid, id, thumb_path, media_type, file_name
+         FROM ranked
+         WHERE rn <= ?
+         ORDER BY root_gid, rn`
+      )
+      .all(...idChunk, limit) as Array<{
+      root_gid: number
       id: number
       thumb_path: string | null
       media_type: MediaType
       file_name: string
     }>
-    result[gid] = rows.map((r) => ({
-      assetId: Number(r.id),
-      thumbPath: r.thumb_path ?? null,
-      mediaType: r.media_type,
-      fileName: r.file_name
-    }))
+
+    for (const r of rows) {
+      const rgid = Number(r.root_gid)
+      if (!result[rgid]) result[rgid] = []
+      result[rgid].push({
+        assetId: Number(r.id),
+        thumbPath: r.thumb_path ?? null,
+        mediaType: r.media_type,
+        fileName: r.file_name
+      })
+    }
   }
 
   return result
@@ -1046,6 +1099,46 @@ function mapAssetRow(row: AssetRow): Asset {
   }
 }
 
+export interface AssetRouteInfo {
+  id: number
+  rootId: number
+  filePath: string
+  ext: string
+  mediaType: MediaType
+  mimeType: string
+  modifiedAt: number
+}
+
+export function getAssetRouteById(id: number): AssetRouteInfo | null {
+  const db = getDb()
+  const row = db
+    .prepare(
+      `SELECT id, root_id, file_path, ext, media_type, mime_type, modified_at
+       FROM assets WHERE id = ?`
+    )
+    .get(id) as
+    | {
+        id: number
+        root_id: number
+        file_path: string
+        ext: string
+        media_type: MediaType
+        mime_type: string
+        modified_at: number
+      }
+    | undefined
+  if (!row) return null
+  return {
+    id: Number(row.id),
+    rootId: Number(row.root_id),
+    filePath: row.file_path,
+    ext: row.ext,
+    mediaType: row.media_type,
+    mimeType: row.mime_type,
+    modifiedAt: Number(row.modified_at)
+  }
+}
+
 export function getAssetById(id: number): Asset | null {
   const db = getDb()
   const row = db
@@ -1107,7 +1200,7 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
   if (filter.extensions && filter.extensions.length > 0) {
     const normalizedExts = filter.extensions.map((e) => (e.startsWith('.') ? e.toLowerCase() : `.${e.toLowerCase()}`))
     const placeholders = normalizedExts.map(() => '?').join(',')
-    where.push(`LOWER(a.ext) IN (${placeholders})`)
+    where.push(`a.ext IN (${placeholders})`)
     params.push(...normalizedExts)
   }
 
@@ -1158,6 +1251,8 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
     params.push(...effectiveRootIds)
   }
 
+  let cteSql = ''
+  const cteParams: Array<string | number> = []
   const effectiveGroupIds =
     filter.groupIds && filter.groupIds.length > 0
       ? Array.from(new Set(filter.groupIds))
@@ -1167,18 +1262,13 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
   if (effectiveGroupIds.length > 0) {
     const placeholders = effectiveGroupIds.map(() => '?').join(',')
     if (filter.includeSubgroups !== false) {
-      where.push(
-        `EXISTS (
-           WITH RECURSIVE sub_groups(id) AS (
-             SELECT id FROM groups WHERE id IN (${placeholders})
-             UNION ALL
-             SELECT g.id FROM groups g JOIN sub_groups sg ON g.parent_id = sg.id
-           )
-           SELECT 1 FROM asset_groups ag
-           WHERE ag.asset_id = a.id AND ag.group_id IN (SELECT id FROM sub_groups)
-         )`
-      )
-      params.push(...effectiveGroupIds)
+      cteSql = `WITH RECURSIVE target_groups(id) AS (
+        SELECT id FROM groups WHERE id IN (${placeholders})
+        UNION ALL
+        SELECT g.id FROM groups g JOIN target_groups tg ON g.parent_id = tg.id
+      ) `
+      cteParams.push(...effectiveGroupIds)
+      where.push(`EXISTS (SELECT 1 FROM asset_groups ag WHERE ag.asset_id = a.id AND ag.group_id IN (SELECT id FROM target_groups))`)
     } else {
       where.push(`EXISTS (SELECT 1 FROM asset_groups ag WHERE ag.asset_id = a.id AND ag.group_id IN (${placeholders}))`)
       params.push(...effectiveGroupIds)
@@ -1217,53 +1307,84 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
   }
 
   const targetColor = filter.colorHex?.trim() || null
-  const useSqlPagination =
-    typeof filter.limit === 'number' && filter.limit > 0 && filter.sortField !== 'name' && !targetColor
   const offset = Math.max(0, Math.floor(filter.offset ?? 0))
   const limit = typeof filter.limit === 'number' && filter.limit > 0 ? Math.floor(filter.limit) : 0
 
-  let total = 0
-  let rows: AssetRow[]
-  if (useSqlPagination) {
-    const countRow = db.prepare(`SELECT COUNT(*) AS c FROM assets a ${whereClause}`).get(...params) as { c: number }
-    total = Number(countRow?.c ?? 0)
-    rows = db
-      .prepare(`SELECT a.* FROM assets a ${whereClause} ${orderSql} LIMIT ? OFFSET ?`)
-      .all(...params, limit, offset) as unknown as AssetRow[]
-  } else {
-    rows = db.prepare(`SELECT a.* FROM assets a ${whereClause} ${orderSql}`).all(...params) as unknown as AssetRow[]
-    total = rows.length
+  const hydrateOrderedRows = (pageIds: number[]): AssetRow[] => {
+    if (pageIds.length === 0) return []
+    const rowById = new Map<number, AssetRow>()
+    for (const idChunk of chunkArray(pageIds, 900)) {
+      const placeholders = idChunk.map(() => '?').join(',')
+      const chunkRows = db
+        .prepare(`SELECT a.* FROM assets a WHERE a.id IN (${placeholders})`)
+        .all(...idChunk) as unknown as AssetRow[]
+      for (const r of chunkRows) rowById.set(Number(r.id), r)
+    }
+    const ordered: AssetRow[] = []
+    for (const pid of pageIds) {
+      const hit = rowById.get(pid)
+      if (hit) ordered.push(hit)
+    }
+    return ordered
   }
 
-  let items = rows.map((row) => mapAssetRow(row))
-
-  // Apply perceptual color similarity filtering & ranking when colorHex is active
+  let total = 0
+  let rows: AssetRow[]
   if (targetColor) {
+    const colorRows = db
+      .prepare(`${cteSql}SELECT a.id, a.dominant_colors FROM assets a ${whereClause}`)
+      .all(...cteParams, ...params) as Array<{ id: number; dominant_colors: string | null }>
     const COLOR_THRESHOLD_SQ = 26000
-    const scored: Array<{ asset: Asset; dist: number }> = []
-    for (const asset of items) {
-      if (!asset.dominantColors || asset.dominantColors.length === 0) continue
+    const scored: Array<{ id: number; dist: number }> = []
+    for (const r of colorRows) {
+      if (!r.dominant_colors) continue
+      let swatches: string[]
+      try {
+        const parsed = JSON.parse(r.dominant_colors)
+        if (!Array.isArray(parsed) || parsed.length === 0) continue
+        swatches = parsed.filter((c): c is string => typeof c === 'string')
+      } catch {
+        continue
+      }
+      if (swatches.length === 0) continue
       let best = Number.MAX_SAFE_INTEGER
-      for (let i = 0; i < asset.dominantColors.length; i++) {
-        // Weight earlier (more dominant) swatches slightly better
-        const d = hexColorDistanceSq(targetColor, asset.dominantColors[i]) + i * 900
+      for (let i = 0; i < swatches.length; i++) {
+        const d = hexColorDistanceSq(targetColor, swatches[i]) + i * 900
         if (d < best) best = d
       }
       if (best <= COLOR_THRESHOLD_SQ) {
-        scored.push({ asset, dist: best })
+        scored.push({ id: Number(r.id), dist: best })
       }
     }
     scored.sort((a, b) => a.dist - b.dist)
-    items = scored.map((s) => s.asset)
-    total = items.length
+    total = scored.length
+    const pageIds = (limit > 0 ? scored.slice(offset, offset + limit) : scored).map((s) => s.id)
+    rows = hydrateOrderedRows(pageIds)
   } else if (filter.sortField === 'name') {
+    const nameRows = db
+      .prepare(`${cteSql}SELECT a.id, a.file_name FROM assets a ${whereClause}`)
+      .all(...cteParams, ...params) as Array<{ id: number; file_name: string }>
     const sign = filter.sortOrder === 'asc' ? 1 : -1
-    items.sort((a, b) => naturalCollator.compare(a.fileName, b.fileName) * sign)
+    nameRows.sort((a, b) => naturalCollator.compare(a.file_name, b.file_name) * sign || (Number(a.id) - Number(b.id)) * sign)
+    total = nameRows.length
+    const pageIds = (limit > 0 ? nameRows.slice(offset, offset + limit) : nameRows).map((r) => Number(r.id))
+    rows = hydrateOrderedRows(pageIds)
+  } else if (limit > 0) {
+    const countRow = db
+      .prepare(`${cteSql}SELECT COUNT(*) AS c FROM assets a ${whereClause}`)
+      .get(...cteParams, ...params) as { c: number }
+    total = Number(countRow?.c ?? 0)
+    rows = db
+      .prepare(`${cteSql}SELECT a.* FROM assets a ${whereClause} ${orderSql} LIMIT ? OFFSET ?`)
+      .all(...cteParams, ...params, limit, offset) as unknown as AssetRow[]
+  } else {
+    rows = db
+      .prepare(`${cteSql}SELECT a.* FROM assets a ${whereClause} ${orderSql}`)
+      .all(...cteParams, ...params) as unknown as AssetRow[]
+    total = rows.length
   }
 
-  if (!useSqlPagination && limit > 0) {
-    items = items.slice(offset, offset + limit)
-  }
+  const items = rows.map((row) => mapAssetRow(row))
 
   // Batch-load asset->group edges ONLY for the final returned page of items (chunked by 900)
   if (items.length > 0) {
@@ -1355,12 +1476,6 @@ export function getLibraryStats(): LibraryStats {
     model: 0,
     other: 0
   }
-  const typeRows = db
-    .prepare(`SELECT media_type, COUNT(*) AS c FROM assets WHERE status = 'active'${otherWhere} GROUP BY media_type`)
-    .all() as Array<{ media_type: MediaType; c: number }>
-  for (const r of typeRows) {
-    byType[r.media_type] = Number(r.c)
-  }
 
   const byRoot: Record<number, number> = {}
   const rootRows = db
@@ -1380,21 +1495,37 @@ export function getLibraryStats(): LibraryStats {
   }
   const extByTypeRows = db
     .prepare(
-      `SELECT media_type, LOWER(ext) AS ext, COUNT(*) AS c
+      `SELECT media_type, ext, COUNT(*) AS c
        FROM assets
-       WHERE status = 'active' AND ext != ''${otherWhere}
-       GROUP BY media_type, LOWER(ext)
+       WHERE status = 'active'${otherWhere}
+       GROUP BY media_type, ext
        ORDER BY c DESC, ext ASC`
     )
     .all() as Array<{ media_type: MediaType; ext: string; c: number }>
 
   const extTotalMap = new Map<string, number>()
+  const extTypeMaps: Record<MediaType, Map<string, number>> = {
+    image: new Map(),
+    video: new Map(),
+    audio: new Map(),
+    text: new Map(),
+    model: new Map(),
+    other: new Map()
+  }
   for (const r of extByTypeRows) {
     const count = Number(r.c)
-    if (extensionsByType[r.media_type]) {
-      extensionsByType[r.media_type].push({ ext: r.ext, count })
+    byType[r.media_type] = (byType[r.media_type] ?? 0) + count
+    if (r.ext) {
+      const lowerExt = r.ext.toLowerCase()
+      const tm = extTypeMaps[r.media_type]
+      if (tm) tm.set(lowerExt, (tm.get(lowerExt) ?? 0) + count)
+      extTotalMap.set(lowerExt, (extTotalMap.get(lowerExt) ?? 0) + count)
     }
-    extTotalMap.set(r.ext, (extTotalMap.get(r.ext) ?? 0) + count)
+  }
+  for (const mt of Object.keys(extTypeMaps) as MediaType[]) {
+    extensionsByType[mt] = Array.from(extTypeMaps[mt].entries())
+      .map(([ext, count]) => ({ ext, count }))
+      .sort((a, b) => b.count - a.count || a.ext.localeCompare(b.ext))
   }
 
   const extensions = Array.from(extTotalMap.entries())
@@ -1503,7 +1634,8 @@ export function updateAssetDominantColors(id: number, colors: string[]): void {
 }
 
 export function getAssetsMissingColors(
-  limit = 400
+  limit = 400,
+  afterId = 0
 ): Array<{ id: number; thumbPath: string | null; filePath: string; ext: string; mediaType: MediaType }> {
   const db = getDb()
   const rows = db
@@ -1513,9 +1645,11 @@ export function getAssetsMissingColors(
        WHERE status = 'active'
          AND media_type IN ('image', 'video')
          AND (dominant_colors IS NULL OR dominant_colors = '')
+         AND id > ?
+       ORDER BY id ASC
        LIMIT ?`
     )
-    .all(limit) as Array<{
+    .all(afterId, limit) as Array<{
     id: number
     thumb_path: string | null
     file_path: string

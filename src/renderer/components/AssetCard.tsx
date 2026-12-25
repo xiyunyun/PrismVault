@@ -30,6 +30,7 @@ interface AssetCardProps {
   viewMode: ViewMode
   gridFitMode: GridFitMode
   mediaHeight: number
+  footerHeight?: number
   selected: boolean
   isPlayingAudio: boolean
   videoHoverPreview: boolean
@@ -47,6 +48,7 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
     viewMode,
     gridFitMode,
     mediaHeight,
+    footerHeight = 56,
     selected,
     isPlayingAudio,
     videoHoverPreview,
@@ -65,8 +67,13 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
     const isHidden = asset.status === 'hidden'
 
     const [hoverPlayingVideo, setHoverPlayingVideo] = useState(false)
-    const [videoProgress, setVideoProgress] = useState(0)
+    const [imgError, setImgError] = useState(false)
+    const videoProgressBarRef = useRef<HTMLDivElement | null>(null)
     const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+    useEffect(() => {
+      setImgError(false)
+    }, [asset.id, thumbUrl])
 
     useEffect(() => {
       return () => {
@@ -89,7 +96,9 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
       }
       if (hoverPlayingVideo) {
         setHoverPlayingVideo(false)
-        setVideoProgress(0)
+        if (videoProgressBarRef.current) {
+          videoProgressBarRef.current.style.width = '0%'
+        }
       }
     }
 
@@ -132,14 +141,27 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
         const src = asset.ext === '.svg' || asset.ext === '.gif' ? fileUrl : thumbUrl || fileUrl
         return (
           <div className="w-full h-full relative">
-            <img
-              src={src}
-              alt={asset.fileName}
-              loading="lazy"
-              decoding="async"
-              draggable={false}
-              className={`w-full h-full ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
-            />
+            {imgError ? (
+              <div
+                className="w-full h-full flex flex-col items-center justify-center gap-1.5 p-3"
+                style={{ backgroundColor: 'var(--bg-elevated)' }}
+              >
+                <File className="w-9 h-9 opacity-55" style={{ color: 'var(--text-muted)' }} />
+                <span className="text-xs font-mono opacity-75" style={{ color: 'var(--text-muted)' }}>
+                  {extBadge}
+                </span>
+              </div>
+            ) : (
+              <img
+                src={src}
+                alt={asset.fileName}
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                onError={() => setImgError(true)}
+                className={`w-full h-full ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
+              />
+            )}
             {isPsd && (
               <span
                 className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
@@ -169,8 +191,8 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
                   playsInline
                   onTimeUpdate={(e) => {
                     const v = e.currentTarget
-                    if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
-                      setVideoProgress(Math.min(100, (v.currentTime / v.duration) * 100))
+                    if (videoProgressBarRef.current && v.duration && Number.isFinite(v.duration) && v.duration > 0) {
+                      videoProgressBarRef.current.style.width = `${Math.min(100, (v.currentTime / v.duration) * 100)}%`
                     }
                   }}
                   onError={() => setHoverPlayingVideo(false)}
@@ -178,20 +200,22 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
                 />
                 <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-black/50 pointer-events-none">
                   <div
-                    className="h-full transition-[width] duration-150"
-                    style={{ width: `${videoProgress}%`, backgroundColor: 'var(--accent)' }}
+                    ref={videoProgressBarRef}
+                    className="h-full"
+                    style={{ width: '0%', backgroundColor: 'var(--accent)' }}
                   />
                 </div>
               </>
             ) : (
               <>
-                {thumbUrl ? (
+                {thumbUrl && !imgError ? (
                   <img
                     src={thumbUrl}
                     alt={asset.fileName}
                     loading="lazy"
                     decoding="async"
                     draggable={false}
+                    onError={() => setImgError(true)}
                     className={`w-full h-full ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
                   />
                 ) : (
@@ -226,12 +250,14 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
                 : 'linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(0, 120, 212, 0.24) 100%)'
             }}
           >
-            {thumbUrl && (
+            {thumbUrl && !imgError && (
               <img
                 src={thumbUrl}
                 alt={asset.fileName}
                 loading="lazy"
+                decoding="async"
                 draggable={false}
+                onError={() => setImgError(true)}
                 className="absolute inset-0 w-full h-full object-cover opacity-55"
               />
             )}
@@ -340,13 +366,14 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
                   : 'linear-gradient(145deg, rgba(251, 146, 60, 0.16) 0%, rgba(30, 41, 59, 0.45) 100%)'
             }}
           >
-            {thumbUrl ? (
+            {thumbUrl && !imgError ? (
               <img
                 src={thumbUrl}
                 alt={asset.fileName}
                 loading="lazy"
                 decoding="async"
                 draggable={false}
+                onError={() => setImgError(true)}
                 className={`w-full h-full ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
               />
             ) : (
@@ -465,7 +492,10 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
         </div>
 
         {/* Footer Info */}
-        <div className="h-[56px] px-3 py-1.5 flex flex-col justify-center shrink-0">
+        <div
+          className="px-3 py-1.5 flex flex-col justify-center shrink-0"
+          style={{ height: `${footerHeight}px` }}
+        >
           <div
             className="text-sm font-medium truncate leading-snug"
             style={{ color: 'var(--text-primary)' }}

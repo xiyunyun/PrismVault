@@ -65,12 +65,8 @@ async function main() {
 
   const distFiles = fs.existsSync(distDir) ? fs.readdirSync(distDir) : []
   const versionEscaped = version.replace(/\./g, '\\.')
-  const exeName =
-    distFiles.find((f) => new RegExp(`${versionEscaped}.*\\.exe$`, 'i').test(f)) ||
-    distFiles.find((f) => /\.exe$/i.test(f))
-  const zipName =
-    distFiles.find((f) => new RegExp(`${versionEscaped}.*\\.zip$`, 'i').test(f)) ||
-    distFiles.find((f) => /\.zip$/i.test(f))
+  const exeName = distFiles.find((f) => new RegExp(`${versionEscaped}.*\\.exe$`, 'i').test(f))
+  const zipName = distFiles.find((f) => new RegExp(`${versionEscaped}.*\\.zip$`, 'i').test(f))
 
   const buildAssetEntry = async (fileName) => {
     if (!fileName) return null
@@ -92,7 +88,7 @@ async function main() {
   const portable = await buildAssetEntry(zipName)
 
   if (!installer && !portable) {
-    console.error(`[release:manifest] No .exe or .zip release artifacts found in ${distDir}`)
+    console.error(`[release:manifest] No .exe or .zip release artifacts matching ${tagName} found in ${distDir}`)
     process.exit(1)
   }
 

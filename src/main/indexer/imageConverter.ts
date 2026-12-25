@@ -22,16 +22,23 @@ import { invalidateMediaProtocolCache } from '../protocol'
 import { renderPsdToPngBuffer } from './psd'
 import { indexScanner } from './scanner'
 import { thumbnailQueue } from './thumbnailer'
+import { watcherManager } from './watcher'
 
 const CONCURRENCY = 3
 
-function makeUniqueOutPath(dir: string, baseName: string, targetExt: string): string {
+function makeUniqueOutPath(
+  dir: string,
+  baseName: string,
+  targetExt: string,
+  reservedPaths: Set<string>
+): string {
   let candidate = path.join(dir, `${baseName}${targetExt}`)
   let counter = 2
-  while (fs.existsSync(candidate)) {
+  while (fs.existsSync(candidate) || reservedPaths.has(candidate.toLowerCase())) {
     candidate = path.join(dir, `${baseName} (${counter})${targetExt}`)
     counter++
   }
+  reservedPaths.add(candidate.toLowerCase())
   return candidate
 }
 
@@ -79,6 +86,20 @@ export async function convertImageAssets(opts: ImageConvertOptions): Promise<Int
   }
 
   const roots = listSourceRoots()
+  const assetsById = new Map<number, NonNullable<ReturnType<typeof getAssetById>>>()
+  const affectedRootIds = new Set<number>()
+  for (const id of uniqueIds) {
+    const a = getAssetById(id)
+    if (a) {
+      assetsById.set(id, a)
+      affectedRootIds.add(a.rootId)
+    }
+  }
+  if (opts.outputMode === 'custom_dir' && opts.outputDir) {
+    const outRootId = findMatchingRootId(opts.outputDir, roots)
+    if (outRootId != null) affectedRootIds.add(outRootId)
+  }
+  const reservedPaths = new Set<string>()
   let converted = 0
   let skipped = 0
   const failed: Array<{ fileName: string; error: string }> = []
@@ -86,120 +107,122 @@ export async function convertImageAssets(opts: ImageConvertOptions): Promise<Int
   const originalsToTrash: Array<{ id: number; filePath: string }> = []
   const trashedAssetIds: number[] = []
 
-  let cursor = 0
+  await watcherManager.withSuppressedRoots(affectedRootIds, async () => {
+    let cursor = 0
 
-  const worker = async () => {
-    while (cursor < uniqueIds.length) {
-      const idx = cursor++
-      const assetId = uniqueIds[idx]
-      const asset = getAssetById(assetId)
-      if (!asset) {
-        skipped++
-        continue
-      }
-      if (asset.mediaType !== 'image') {
-        failed.push({ fileName: asset.fileName, error: '仅支持图片类型文件转换' })
-        continue
-      }
-      if (!fs.existsSync(asset.filePath)) {
-        failed.push({ fileName: asset.fileName, error: '原文件不存在或已离线' })
-        continue
-      }
+    const worker = async () => {
+      while (cursor < uniqueIds.length) {
+        const idx = cursor++
+        const assetId = uniqueIds[idx]
+        const asset = assetsById.get(assetId) ?? getAssetById(assetId)
+        if (!asset) {
+          skipped++
+          continue
+        }
+        if (asset.mediaType !== 'image') {
+          failed.push({ fileName: asset.fileName, error: '仅支持图片类型文件转换' })
+          continue
+        }
+        if (!fs.existsSync(asset.filePath)) {
+          failed.push({ fileName: asset.fileName, error: '原文件不存在或已离线' })
+          continue
+        }
 
-      try {
-        const outDir = opts.outputMode === 'custom_dir' ? path.resolve(opts.outputDir!) : path.dirname(asset.filePath)
-        await fsp.mkdir(outDir, { recursive: true })
+        try {
+          const outDir = opts.outputMode === 'custom_dir' ? path.resolve(opts.outputDir!) : path.dirname(asset.filePath)
+          await fsp.mkdir(outDir, { recursive: true })
 
-        const parsed = path.parse(asset.fileName)
-        const outPath = makeUniqueOutPath(outDir, parsed.name, targetExt)
+          const parsed = path.parse(asset.fileName)
+          const outPath = makeUniqueOutPath(outDir, parsed.name, targetExt, reservedPaths)
 
-        let pipeline: sharp.Sharp
-        if (isPsdExt(asset.ext)) {
-          const pngBuf = await renderPsdToPngBuffer(asset.filePath, 4096)
-          if (!pngBuf) {
-            throw new Error('无法将此 PSD/PSB 文件渲染为图像')
+          let pipeline: sharp.Sharp
+          if (isPsdExt(asset.ext)) {
+            const pngBuf = await renderPsdToPngBuffer(asset.filePath, 4096)
+            if (!pngBuf) {
+              throw new Error('无法将此 PSD/PSB 文件渲染为图像')
+            }
+            pipeline = sharp(pngBuf)
+          } else if (asset.ext.toLowerCase() === '.svg') {
+            pipeline = sharp(asset.filePath, { failOn: 'none', density: 200 })
+          } else {
+            pipeline = sharp(asset.filePath, { failOn: 'none', pages: 1 })
           }
-          pipeline = sharp(pngBuf)
-        } else if (asset.ext.toLowerCase() === '.svg') {
-          pipeline = sharp(asset.filePath, { failOn: 'none', density: 200 })
-        } else {
-          pipeline = sharp(asset.filePath, { failOn: 'none', pages: 1 })
-        }
 
-        pipeline = pipeline.rotate()
+          pipeline = pipeline.rotate()
 
-        switch (opts.targetFormat) {
-          case 'jpg':
-            pipeline = pipeline.flatten({ background }).jpeg({ quality, mozjpeg: true })
-            break
-          case 'png':
-            pipeline = pipeline.png({ compressionLevel: 6 })
-            break
-          case 'webp':
-            pipeline = pipeline.webp({ quality })
-            break
-          case 'avif':
-            pipeline = pipeline.avif({ quality })
-            break
-          case 'tiff':
-            pipeline = pipeline.tiff({ compression: 'lzw' })
-            break
-        }
+          switch (opts.targetFormat) {
+            case 'jpg':
+              pipeline = pipeline.flatten({ background }).jpeg({ quality, mozjpeg: true })
+              break
+            case 'png':
+              pipeline = pipeline.png({ compressionLevel: 6 })
+              break
+            case 'webp':
+              pipeline = pipeline.webp({ quality })
+              break
+            case 'avif':
+              pipeline = pipeline.avif({ quality })
+              break
+            case 'tiff':
+              pipeline = pipeline.tiff({ compression: 'lzw' })
+              break
+          }
 
-        await pipeline.toFile(outPath)
+          await pipeline.toFile(outPath)
 
-        const outStat = await fsp.stat(outPath).catch(() => null)
-        if (!outStat || outStat.size === 0) {
-          throw new Error('输出文件为空')
-        }
+          const outStat = await fsp.stat(outPath).catch(() => null)
+          if (!outStat || outStat.size === 0) {
+            throw new Error('输出文件为空')
+          }
 
-        converted++
+          converted++
 
-        const targetRootId = opts.outputMode === 'same_dir' ? asset.rootId : findMatchingRootId(outPath, roots)
-        if (targetRootId != null) {
-          await indexScanner.indexSingleFile(targetRootId, outPath)
-          const createdId = findAssetIdByPath(outPath)
-          if (createdId != null) {
-            createdAssetIds.push(createdId)
-            if (opts.copyMetadata) {
-              if (asset.groupIds.length > 0) {
-                assignAssetsToGroups([createdId], asset.groupIds)
-              }
-              if (asset.note && asset.note.trim().length > 0) {
-                updateAssetNote(createdId, asset.note)
-              }
-              if (asset.isFavorite) {
-                setAssetsFavorite([createdId], true)
+          const targetRootId = opts.outputMode === 'same_dir' ? asset.rootId : findMatchingRootId(outPath, roots)
+          if (targetRootId != null) {
+            await indexScanner.indexSingleFile(targetRootId, outPath, undefined, { allowRelink: false })
+            const createdId = findAssetIdByPath(outPath)
+            if (createdId != null) {
+              createdAssetIds.push(createdId)
+              if (opts.copyMetadata) {
+                if (asset.groupIds.length > 0) {
+                  assignAssetsToGroups([createdId], asset.groupIds)
+                }
+                if (asset.note && asset.note.trim().length > 0) {
+                  updateAssetNote(createdId, asset.note)
+                }
+                if (asset.isFavorite) {
+                  setAssetsFavorite([createdId], true)
+                }
               }
             }
           }
-        }
 
-        if (opts.trashOriginal) {
-          originalsToTrash.push({ id: asset.id, filePath: asset.filePath })
+          if (opts.trashOriginal) {
+            originalsToTrash.push({ id: asset.id, filePath: asset.filePath })
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          failed.push({ fileName: asset.fileName, error: msg || '转换失败' })
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        failed.push({ fileName: asset.fileName, error: msg || '转换失败' })
       }
     }
-  }
 
-  const workers = Array.from({ length: Math.min(CONCURRENCY, Math.max(1, uniqueIds.length)) }, () => worker())
-  await Promise.all(workers)
+    const workers = Array.from({ length: Math.min(CONCURRENCY, Math.max(1, uniqueIds.length)) }, () => worker())
+    await Promise.all(workers)
 
-  if (originalsToTrash.length > 0) {
-    const batchRes = await trashItemsBatch(originalsToTrash.map((x) => x.filePath))
-    const norm = (p: string) => {
-      const r = path.resolve(p)
-      return process.platform === 'win32' ? r.toLowerCase() : r
-    }
-    for (const item of originalsToTrash) {
-      if (!batchRes.failed.has(norm(item.filePath))) {
-        trashedAssetIds.push(item.id)
+    if (originalsToTrash.length > 0) {
+      const batchRes = await trashItemsBatch(originalsToTrash.map((x) => x.filePath))
+      const norm = (p: string) => {
+        const r = path.resolve(p)
+        return process.platform === 'win32' ? r.toLowerCase() : r
+      }
+      for (const item of originalsToTrash) {
+        if (!batchRes.failed.has(norm(item.filePath))) {
+          trashedAssetIds.push(item.id)
+        }
       }
     }
-  }
+  })
 
   return {
     converted,
@@ -247,6 +270,20 @@ export async function resizeImageAssets(opts: ImageResizeOptions): Promise<Inter
   }
 
   const roots = listSourceRoots()
+  const assetsById = new Map<number, NonNullable<ReturnType<typeof getAssetById>>>()
+  const affectedRootIds = new Set<number>()
+  for (const id of uniqueIds) {
+    const a = getAssetById(id)
+    if (a) {
+      assetsById.set(id, a)
+      affectedRootIds.add(a.rootId)
+    }
+  }
+  if (opts.outputMode === 'custom_dir' && opts.outputDir) {
+    const outRootId = findMatchingRootId(opts.outputDir, roots)
+    if (outRootId != null) affectedRootIds.add(outRootId)
+  }
+  const reservedPaths = new Set<string>()
   let resized = 0
   let skipped = 0
   const failed: Array<{ fileName: string; error: string }> = []
@@ -255,238 +292,232 @@ export async function resizeImageAssets(opts: ImageResizeOptions): Promise<Inter
   const originalsToTrash: Array<{ id: number; filePath: string }> = []
   const trashedAssetIds: number[] = []
 
-  let cursor = 0
+  await watcherManager.withSuppressedRoots(affectedRootIds, async () => {
+    let cursor = 0
 
-  const worker = async () => {
-    while (cursor < uniqueIds.length) {
-      const idx = cursor++
-      const assetId = uniqueIds[idx]
-      const asset = getAssetById(assetId)
-      if (!asset) {
-        skipped++
-        continue
-      }
-      if (asset.mediaType !== 'image') {
-        failed.push({ fileName: asset.fileName, error: '仅支持图片类型文件调整尺寸' })
-        continue
-      }
-      if (!fs.existsSync(asset.filePath)) {
-        failed.push({ fileName: asset.fileName, error: '原文件不存在或已离线' })
-        continue
-      }
-
-      try {
-        let sourceBufferOrPath: string | Buffer = asset.filePath
-        let sharpOpts: sharp.SharpOptions | undefined = { failOn: 'none', pages: 1 }
-
-        if (isPsdExt(asset.ext)) {
-          const pngBuf = await renderPsdToPngBuffer(asset.filePath, 8192)
-          if (!pngBuf) {
-            throw new Error('无法将此 PSD/PSB 文件渲染为图像')
-          }
-          sourceBufferOrPath = pngBuf
-          sharpOpts = undefined
-        } else if (asset.ext.toLowerCase() === '.svg') {
-          sharpOpts = { failOn: 'none', density: 200 }
-        } else if (opts.outputMode === 'overwrite') {
-          // Read into memory first when overwriting so Windows never holds a read lock on the file we replace
-          sourceBufferOrPath = await fsp.readFile(asset.filePath)
+    const worker = async () => {
+      while (cursor < uniqueIds.length) {
+        const idx = cursor++
+        const assetId = uniqueIds[idx]
+        const asset = assetsById.get(assetId) ?? getAssetById(assetId)
+        if (!asset) {
+          skipped++
+          continue
+        }
+        if (asset.mediaType !== 'image') {
+          failed.push({ fileName: asset.fileName, error: '仅支持图片类型文件调整尺寸' })
+          continue
+        }
+        if (!fs.existsSync(asset.filePath)) {
+          failed.push({ fileName: asset.fileName, error: '原文件不存在或已离线' })
+          continue
         }
 
-        const probe = sharp(sourceBufferOrPath, sharpOpts)
-        const meta = await probe.metadata()
-        const origDims = getOrientedDims(meta) ??
-          (asset.width && asset.height ? { width: asset.width, height: asset.height } : null)
-        if (!origDims) {
-          throw new Error('无法读取原图分辨率尺寸')
-        }
+        try {
+          let sourceBufferOrPath: string | Buffer = asset.filePath
+          let sharpOpts: sharp.SharpOptions | undefined = { failOn: 'none', pages: 1 }
 
-        let resizeCfg: sharp.ResizeOptions
-        if (opts.mode === 'percent') {
-          const pct = Math.max(1, Math.min(1000, Number(opts.percent) || 100))
-          const targetW = Math.max(1, Math.round((origDims.width * pct) / 100))
-          const targetH = Math.max(1, Math.round((origDims.height * pct) / 100))
-          resizeCfg = {
-            width: targetW,
-            height: targetH,
-            fit: 'fill',
-            withoutEnlargement: opts.withoutEnlargement && pct <= 100,
-            kernel: sharp.kernel.lanczos3
+          if (isPsdExt(asset.ext)) {
+            const pngBuf = await renderPsdToPngBuffer(asset.filePath, 8192)
+            if (!pngBuf) {
+              throw new Error('无法将此 PSD/PSB 文件渲染为图像')
+            }
+            sourceBufferOrPath = pngBuf
+            sharpOpts = undefined
+          } else if (asset.ext.toLowerCase() === '.svg') {
+            sharpOpts = { failOn: 'none', density: 200 }
+          } else if (opts.outputMode === 'overwrite') {
+            // Read into memory first when overwriting so Windows never holds a read lock on the file we replace
+            sourceBufferOrPath = await fsp.readFile(asset.filePath)
           }
-        } else if (opts.mode === 'long_edge') {
-          const edge = Math.max(1, Math.round(Number(opts.edgeLength) || Math.max(origDims.width, origDims.height)))
-          resizeCfg =
-            origDims.width >= origDims.height
-              ? {
-                  width: edge,
-                  withoutEnlargement: opts.withoutEnlargement,
-                  kernel: sharp.kernel.lanczos3
-                }
-              : {
-                  height: edge,
-                  withoutEnlargement: opts.withoutEnlargement,
-                  kernel: sharp.kernel.lanczos3
-                }
-        } else if (opts.mode === 'short_edge') {
-          const edge = Math.max(1, Math.round(Number(opts.edgeLength) || Math.min(origDims.width, origDims.height)))
-          resizeCfg =
-            origDims.width <= origDims.height
-              ? {
-                  width: edge,
-                  withoutEnlargement: opts.withoutEnlargement,
-                  kernel: sharp.kernel.lanczos3
-                }
-              : {
-                  height: edge,
-                  withoutEnlargement: opts.withoutEnlargement,
-                  kernel: sharp.kernel.lanczos3
-                }
-        } else {
-          // 'dimensions'
-          const reqW = opts.width && opts.width > 0 ? Math.round(opts.width) : undefined
-          const reqH = opts.height && opts.height > 0 ? Math.round(opts.height) : undefined
-          if (!reqW && !reqH) {
-            throw new Error('请填写有效的目标宽度或高度')
+
+          const probe = sharp(sourceBufferOrPath, sharpOpts)
+          const meta = await probe.metadata()
+          const origDims = getOrientedDims(meta) ??
+            (asset.width && asset.height ? { width: asset.width, height: asset.height } : null)
+          if (!origDims) {
+            throw new Error('无法读取原图分辨率尺寸')
           }
-          if (opts.keepAspectRatio) {
+
+          let resizeCfg: sharp.ResizeOptions
+          if (opts.mode === 'percent') {
+            const pct = Math.max(1, Math.min(1000, Number(opts.percent) || 100))
+            const targetW = Math.max(1, Math.round((origDims.width * pct) / 100))
+            const targetH = Math.max(1, Math.round((origDims.height * pct) / 100))
             resizeCfg = {
-              width: reqW,
-              height: reqH,
-              fit: 'inside',
-              withoutEnlargement: opts.withoutEnlargement,
+              width: targetW,
+              height: targetH,
+              fit: 'fill',
+              withoutEnlargement: opts.withoutEnlargement && pct <= 100,
               kernel: sharp.kernel.lanczos3
             }
+          } else if (opts.mode === 'long_edge') {
+            const edge = Math.max(1, Math.round(Number(opts.edgeLength) || Math.max(origDims.width, origDims.height)))
+            resizeCfg =
+              origDims.width >= origDims.height
+                ? {
+                    width: edge,
+                    withoutEnlargement: opts.withoutEnlargement,
+                    kernel: sharp.kernel.lanczos3
+                  }
+                : {
+                    height: edge,
+                    withoutEnlargement: opts.withoutEnlargement,
+                    kernel: sharp.kernel.lanczos3
+                  }
+          } else if (opts.mode === 'short_edge') {
+            const edge = Math.max(1, Math.round(Number(opts.edgeLength) || Math.min(origDims.width, origDims.height)))
+            resizeCfg =
+              origDims.width <= origDims.height
+                ? {
+                    width: edge,
+                    withoutEnlargement: opts.withoutEnlargement,
+                    kernel: sharp.kernel.lanczos3
+                  }
+                : {
+                    height: edge,
+                    withoutEnlargement: opts.withoutEnlargement,
+                    kernel: sharp.kernel.lanczos3
+                  }
           } else {
-            resizeCfg = {
-              width: reqW ?? origDims.width,
-              height: reqH ?? origDims.height,
-              fit: opts.fit === 'cover' ? 'cover' : 'fill',
-              withoutEnlargement: opts.withoutEnlargement,
-              kernel: sharp.kernel.lanczos3
+            // 'dimensions'
+            const reqW = opts.width && opts.width > 0 ? Math.round(opts.width) : undefined
+            const reqH = opts.height && opts.height > 0 ? Math.round(opts.height) : undefined
+            if (!reqW && !reqH) {
+              throw new Error('请填写有效的目标宽度或高度')
             }
-          }
-        }
-
-        const { ext: outExt, format: outFormat } = resolveResizeFormatExt(asset.ext)
-        const canOverwriteSameFormat =
-          opts.outputMode === 'overwrite' &&
-          !isPsdExt(asset.ext) &&
-          asset.ext.toLowerCase() !== '.svg' &&
-          asset.ext.toLowerCase() !== '.gif' &&
-          asset.ext.toLowerCase() !== '.bmp'
-
-        let pipeline = sharp(sourceBufferOrPath, sharpOpts).rotate().resize(resizeCfg)
-
-        switch (outFormat) {
-          case 'jpg':
-            pipeline = pipeline.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true })
-            break
-          case 'webp':
-            pipeline = pipeline.webp({ quality })
-            break
-          case 'avif':
-            pipeline = pipeline.avif({ quality })
-            break
-          case 'tiff':
-            pipeline = pipeline.tiff({ compression: 'lzw' })
-            break
-          case 'png':
-          default:
-            pipeline = pipeline.png({ compressionLevel: 6 })
-            break
-        }
-
-        const { data: outBuf, info: outInfo } = await pipeline.toBuffer({ resolveWithObject: true })
-        if (!outBuf || outBuf.length === 0) {
-          throw new Error('输出文件为空')
-        }
-
-        const outW = outInfo.width || origDims.width
-        const outH = outInfo.height || origDims.height
-
-        if (canOverwriteSameFormat) {
-          const dir = path.dirname(asset.filePath)
-          const tmpPath = path.join(dir, `.pv_resize_${asset.id}_${Date.now()}${outExt}`)
-          await fsp.writeFile(tmpPath, outBuf)
-          try {
-            await fsp.rename(tmpPath, asset.filePath)
-          } catch {
-            // Fallback on Windows when rename across locked target fails
-            await fsp.writeFile(asset.filePath, outBuf)
-            await fsp.unlink(tmpPath).catch(() => undefined)
-          }
-          resized++
-          updatedAssetIds.push(asset.id)
-          invalidateMediaProtocolCache()
-          // Re-index dimensions/size/fingerprint & force fresh thumbnail
-          await indexScanner.indexSingleFile(asset.rootId, asset.filePath)
-          getDb().prepare('UPDATE assets SET thumb_path = NULL WHERE id = ?').run(asset.id)
-          const refreshed = getAssetById(asset.id)
-          if (refreshed) {
-            thumbnailQueue.enqueue({
-              assetId: refreshed.id,
-              filePath: refreshed.filePath,
-              ext: refreshed.ext,
-              mediaType: refreshed.mediaType,
-              duration: refreshed.duration
-            })
-          }
-        } else {
-          const outDir = opts.outputMode === 'custom_dir' ? path.resolve(opts.outputDir!) : path.dirname(asset.filePath)
-          await fsp.mkdir(outDir, { recursive: true })
-          const parsed = path.parse(asset.fileName)
-          const baseNameWithSize = `${parsed.name}_${outW}x${outH}`
-          const outPath = makeUniqueOutPath(outDir, baseNameWithSize, outExt)
-          await fsp.writeFile(outPath, outBuf)
-
-          resized++
-
-          const targetRootId = opts.outputMode === 'custom_dir' ? findMatchingRootId(outPath, roots) : asset.rootId
-          if (targetRootId != null) {
-            await indexScanner.indexSingleFile(targetRootId, outPath)
-            const createdId = findAssetIdByPath(outPath)
-            if (createdId != null) {
-              createdAssetIds.push(createdId)
-              if (opts.copyMetadata) {
-                if (asset.groupIds.length > 0) {
-                  assignAssetsToGroups([createdId], asset.groupIds)
-                }
-                if (asset.note && asset.note.trim().length > 0) {
-                  updateAssetNote(createdId, asset.note)
-                }
-                if (asset.isFavorite) {
-                  setAssetsFavorite([createdId], true)
-                }
+            if (opts.keepAspectRatio) {
+              resizeCfg = {
+                width: reqW,
+                height: reqH,
+                fit: 'inside',
+                withoutEnlargement: opts.withoutEnlargement,
+                kernel: sharp.kernel.lanczos3
+              }
+            } else {
+              resizeCfg = {
+                width: reqW ?? origDims.width,
+                height: reqH ?? origDims.height,
+                fit: opts.fit === 'cover' ? 'cover' : 'fill',
+                withoutEnlargement: opts.withoutEnlargement,
+                kernel: sharp.kernel.lanczos3
               }
             }
           }
 
-          if (opts.trashOriginal && opts.outputMode !== 'overwrite') {
-            originalsToTrash.push({ id: asset.id, filePath: asset.filePath })
+          const { ext: outExt, format: outFormat } = resolveResizeFormatExt(asset.ext)
+          const canOverwriteSameFormat =
+            opts.outputMode === 'overwrite' &&
+            !isPsdExt(asset.ext) &&
+            asset.ext.toLowerCase() !== '.svg' &&
+            asset.ext.toLowerCase() !== '.gif' &&
+            asset.ext.toLowerCase() !== '.bmp'
+
+          let pipeline = sharp(sourceBufferOrPath, sharpOpts).rotate().resize(resizeCfg)
+
+          switch (outFormat) {
+            case 'jpg':
+              pipeline = pipeline.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true })
+              break
+            case 'webp':
+              pipeline = pipeline.webp({ quality })
+              break
+            case 'avif':
+              pipeline = pipeline.avif({ quality })
+              break
+            case 'tiff':
+              pipeline = pipeline.tiff({ compression: 'lzw' })
+              break
+            case 'png':
+            default:
+              pipeline = pipeline.png({ compressionLevel: 6 })
+              break
           }
+
+          const { data: outBuf, info: outInfo } = await pipeline.toBuffer({ resolveWithObject: true })
+          if (!outBuf || outBuf.length === 0) {
+            throw new Error('输出文件为空')
+          }
+
+          const outW = outInfo.width || origDims.width
+          const outH = outInfo.height || origDims.height
+
+          if (canOverwriteSameFormat) {
+            const dir = path.dirname(asset.filePath)
+            const tmpPath = path.join(dir, `.pv_resize_${asset.id}_${Date.now()}${outExt}`)
+            try {
+              await fsp.writeFile(tmpPath, outBuf)
+              try {
+                await fsp.rename(tmpPath, asset.filePath)
+              } catch {
+                // Fallback on Windows when rename across locked target fails
+                await fsp.writeFile(asset.filePath, outBuf)
+              }
+            } finally {
+              await fsp.unlink(tmpPath).catch(() => undefined)
+            }
+            resized++
+            updatedAssetIds.push(asset.id)
+            invalidateMediaProtocolCache()
+            // Re-index dimensions/size/fingerprint; indexSingleFile clears thumb_path & enqueues fresh thumbnail
+            await indexScanner.indexSingleFile(asset.rootId, asset.filePath, undefined, { allowRelink: false })
+          } else {
+            const outDir = opts.outputMode === 'custom_dir' ? path.resolve(opts.outputDir!) : path.dirname(asset.filePath)
+            await fsp.mkdir(outDir, { recursive: true })
+            const parsed = path.parse(asset.fileName)
+            const baseNameWithSize = `${parsed.name}_${outW}x${outH}`
+            const outPath = makeUniqueOutPath(outDir, baseNameWithSize, outExt, reservedPaths)
+            await fsp.writeFile(outPath, outBuf)
+
+            resized++
+
+            const targetRootId = opts.outputMode === 'custom_dir' ? findMatchingRootId(outPath, roots) : asset.rootId
+            if (targetRootId != null) {
+              await indexScanner.indexSingleFile(targetRootId, outPath, undefined, { allowRelink: false })
+              const createdId = findAssetIdByPath(outPath)
+              if (createdId != null) {
+                createdAssetIds.push(createdId)
+                if (opts.copyMetadata) {
+                  if (asset.groupIds.length > 0) {
+                    assignAssetsToGroups([createdId], asset.groupIds)
+                  }
+                  if (asset.note && asset.note.trim().length > 0) {
+                    updateAssetNote(createdId, asset.note)
+                  }
+                  if (asset.isFavorite) {
+                    setAssetsFavorite([createdId], true)
+                  }
+                }
+              }
+            }
+
+            if (opts.trashOriginal && opts.outputMode !== 'overwrite') {
+              originalsToTrash.push({ id: asset.id, filePath: asset.filePath })
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          failed.push({ fileName: asset.fileName, error: msg || '调整尺寸失败' })
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        failed.push({ fileName: asset.fileName, error: msg || '调整尺寸失败' })
       }
     }
-  }
 
-  const workers = Array.from({ length: Math.min(CONCURRENCY, Math.max(1, uniqueIds.length)) }, () => worker())
-  await Promise.all(workers)
+    const workers = Array.from({ length: Math.min(CONCURRENCY, Math.max(1, uniqueIds.length)) }, () => worker())
+    await Promise.all(workers)
 
-  if (originalsToTrash.length > 0) {
-    const batchRes = await trashItemsBatch(originalsToTrash.map((x) => x.filePath))
-    const norm = (p: string) => {
-      const r = path.resolve(p)
-      return process.platform === 'win32' ? r.toLowerCase() : r
-    }
-    for (const item of originalsToTrash) {
-      if (!batchRes.failed.has(norm(item.filePath))) {
-        trashedAssetIds.push(item.id)
+    if (originalsToTrash.length > 0) {
+      const batchRes = await trashItemsBatch(originalsToTrash.map((x) => x.filePath))
+      const norm = (p: string) => {
+        const r = path.resolve(p)
+        return process.platform === 'win32' ? r.toLowerCase() : r
+      }
+      for (const item of originalsToTrash) {
+        if (!batchRes.failed.has(norm(item.filePath))) {
+          trashedAssetIds.push(item.id)
+        }
       }
     }
-  }
+  })
 
   return {
     resized,

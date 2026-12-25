@@ -200,10 +200,18 @@ function addSeg(
   g.coords.push(wx1, wy1, wx2, wy2)
   col.totalSegments++
 
-  // Reservoir-style sample midpoints for fast O(N) robust percentile bbox
-  if (col.sampleXs.length < 40000 || col.totalSegments % 7 === 0) {
-    col.sampleXs.push((wx1 + wx2) * 0.5)
-    col.sampleYs.push((wy1 + wy2) * 0.5)
+  // Fixed-capacity reservoir sampling (max 40,000) for fast O(N) robust percentile bbox
+  const midX = (wx1 + wx2) * 0.5
+  const midY = (wy1 + wy2) * 0.5
+  if (col.sampleXs.length < 40_000) {
+    col.sampleXs.push(midX)
+    col.sampleYs.push(midY)
+  } else {
+    const j = Math.floor(Math.random() * col.totalSegments)
+    if (j < 40_000) {
+      col.sampleXs[j] = midX
+      col.sampleYs[j] = midY
+    }
   }
 }
 

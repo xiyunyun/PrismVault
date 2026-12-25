@@ -12,7 +12,15 @@
     DetailPrint `正在通知后台运行的 "${PRODUCT_NAME}" 安全保存并退出...`
     ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
       nsExec::Exec `"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit-running`
-      Sleep 700
+      StrCpy $R1 0
+      ${DoWhile} $R1 < 10
+        Sleep 400
+        !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
+        ${If} $R0 != 0
+          ${ExitDo}
+        ${EndIf}
+        IntOp $R1 $R1 + 1
+      ${Loop}
     ${EndIf}
 
     !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0

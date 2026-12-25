@@ -39,13 +39,14 @@ const EDGE_PRESETS = [640, 1080, 1280, 1920, 2560]
 const LOSSY_EXTS = new Set(['.jpg', '.jpeg', '.webp', '.avif'])
 
 export const ImageResizeModal: React.FC = () => {
-  const { assets, resizeAssetIds, closeImageResize, refreshAll, showToast } = useLibraryStore(
+  const { assets, resizeAssetIds, closeImageResize, refreshAll, showToast, confirm } = useLibraryStore(
     useShallow((s) => ({
       assets: s.assets,
       resizeAssetIds: s.resizeAssetIds,
       closeImageResize: s.closeImageResize,
       refreshAll: s.refreshAll,
-      showToast: s.showToast
+      showToast: s.showToast,
+      confirm: s.confirm
     }))
   )
 
@@ -102,7 +103,7 @@ export const ImageResizeModal: React.FC = () => {
   useEffect(() => {
     if (resizeAssetIds.length === 0) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !resizing) {
+      if (e.key === 'Escape' && !resizing && !useLibraryStore.getState().confirmDialog) {
         e.preventDefault()
         closeImageResize()
       }
@@ -209,6 +210,16 @@ export const ImageResizeModal: React.FC = () => {
       showToast('请先选择要另存到的目标文件夹', 'error')
       return
     }
+    if (outputMode === 'overwrite') {
+      const ok = await confirm({
+        title: `覆盖原始图片（${targetAssets.length} 张）`,
+        message: `确定直接覆盖这 ${targetAssets.length} 张原图文件吗？`,
+        detail: '覆盖后原始分辨率与像素数据将被永久替换且无法从回收站恢复，建议确认参数或改用「原文件夹另存」。',
+        confirmText: '确认覆盖原图',
+        variant: 'danger'
+      })
+      if (!ok) return
+    }
 
     setResizing(true)
     setResult(null)
@@ -258,6 +269,8 @@ export const ImageResizeModal: React.FC = () => {
       onClick={() => !resizing && closeImageResize()}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl rounded-xl border shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
         style={{

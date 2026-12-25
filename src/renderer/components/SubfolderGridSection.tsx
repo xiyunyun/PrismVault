@@ -32,7 +32,7 @@ function getPreviewUrl(item: GroupPreviewThumb): string | null {
   return null
 }
 
-export const SubfolderGridSection: React.FC<SubfolderGridSectionProps> = ({
+export const SubfolderGridSection: React.FC<SubfolderGridSectionProps> = React.memo(({
   parentGroup,
   breadcrumb,
   cardSize,
@@ -449,4 +449,6 @@ export const SubfolderGridSection: React.FC<SubfolderGridSectionProps> = ({
       )}
     </div>
   )
-}
+})
+
+SubfolderGridSection.displayName = 'SubfolderGridSection'

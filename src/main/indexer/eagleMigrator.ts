@@ -4,7 +4,6 @@ import path from 'path'
 import { trashItemsBatch } from '../utils/batchTrash'
 import { getDb } from '../db'
 import {
-  assignAssetsToGroups,
   createGroup,
   createSourceRoot,
   shouldIncludeOtherFiles,
@@ -19,6 +18,7 @@ import type {
 import { computeFingerprint } from './fingerprint'
 import { extractAssetMetadata } from './metadata'
 import { thumbnailQueue } from './thumbnailer'
+import { watcherManager } from './watcher'
 
 interface EagleFolderMeta {
   id: string
@@ -88,14 +88,15 @@ function sanitizeSegment(name: string): string {
   return cleaned || '未命名'
 }
 
-function makeUniqueFilePath(dir: string, fileName: string): string {
+function makeUniqueFilePath(dir: string, fileName: string, reservedPaths?: Set<string>): string {
   const parsed = path.parse(fileName)
   let candidate = path.join(dir, fileName)
   let n = 2
-  while (fs.existsSync(candidate)) {
+  while (fs.existsSync(candidate) || reservedPaths?.has(candidate.toLowerCase())) {
     candidate = path.join(dir, `${parsed.name} (${n})${parsed.ext}`)
     n++
   }
+  reservedPaths?.add(candidate.toLowerCase())
   return candidate
 }
 
@@ -314,163 +315,253 @@ export async function migrateFromEagle(
       width, height, duration, extra_meta, note, thumb_path, text_snippet, status, indexed_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'active', ?)`
   )
+  const assignGroupStmt = db.prepare(
+    'INSERT OR IGNORE INTO asset_groups (asset_id, group_id, created_at) VALUES (?, ?, ?)'
+  )
 
-  for (const entry of infoDirs) {
-    const infoDir = path.join(imagesDir, entry.name)
-    const itemMetaPath = path.join(infoDir, 'metadata.json')
+  const includeOther = shouldIncludeOtherFiles()
+  const createdDirs = new Set<string>([targetDir.toLowerCase()])
+  const reservedPaths = new Set<string>()
+  const ensureDirCached = (dir: string) => {
+    const key = dir.toLowerCase()
+    if (!createdDirs.has(key)) {
+      fs.mkdirSync(dir, { recursive: true })
+      createdDirs.add(key)
+    }
+  }
 
-    try {
-      if (!fs.existsSync(itemMetaPath)) {
-        progress.skipped++
-        progress.processed++
-        continue
+  const MIGRATE_BATCH_SIZE = 40
+  const MIGRATE_CONCURRENCY = 4
+
+  type PreparedEagleItem =
+    | { outcome: 'skipped' }
+    | { outcome: 'failed' }
+    | {
+        outcome: 'ready'
+        infoDir: string
+        destFilePath: string
+        destFileName: string
+        ext: string
+        mediaType: ReturnType<typeof classifyExtension>
+        mimeType: string
+        fileSize: number
+        ctimeMs: number
+        mtimeMs: number
+        fp: string | null
+        width: number | null
+        height: number | null
+        duration: number | null
+        extraMetaJson: string | null
+        note: string
+        textSnippet: string | null
+        groupIds: number[]
       }
 
-      const itemMeta = JSON.parse(await fsp.readFile(itemMetaPath, 'utf8')) as EagleItemMeta
+  await watcherManager.withSuppressedRoots([sourceRoot.id], async () => {
+    for (let batchStart = 0; batchStart < infoDirs.length; batchStart += MIGRATE_BATCH_SIZE) {
+      const slice = infoDirs.slice(batchStart, batchStart + MIGRATE_BATCH_SIZE)
+      const prepared: PreparedEagleItem[] = new Array(slice.length)
+      let cursor = 0
 
-      // Skip items deleted into Eagle trash
-      if (itemMeta.isDeleted) {
-        progress.skipped++
-        progress.processed++
-        continue
-      }
+      const workers = Array.from({ length: Math.min(MIGRATE_CONCURRENCY, slice.length) }, async () => {
+        while (true) {
+          const idx = cursor++
+          if (idx >= slice.length) break
+          const entry = slice[idx]
+          const infoDir = path.join(imagesDir, entry.name)
+          const itemMetaPath = path.join(infoDir, 'metadata.json')
 
-      const originalFile = await findOriginalFileInInfoDir(infoDir, itemMeta)
-      if (!originalFile) {
-        progress.skipped++
-        progress.processed++
-        continue
-      }
+          try {
+            if (!fs.existsSync(itemMetaPath)) {
+              prepared[idx] = { outcome: 'skipped' }
+              continue
+            }
 
-      const srcStat = await fsp.stat(originalFile)
-      const ext = normalizeExt(itemMeta.ext || path.extname(originalFile))
-      if (!shouldIncludeOtherFiles() && classifyExtension(ext) === 'other') {
-        progress.skipped++
-        progress.processed++
-        continue
-      }
-      const rawName = itemMeta.name ? `${sanitizeSegment(itemMeta.name)}${ext}` : sanitizeSegment(path.basename(originalFile))
+            const itemMeta = JSON.parse(await fsp.readFile(itemMetaPath, 'utf8')) as EagleItemMeta
+            if (itemMeta.isDeleted) {
+              prepared[idx] = { outcome: 'skipped' }
+              continue
+            }
 
-      // Resolve all matching groups in our app (preserving multi-folder & nested hierarchy!)
-      const eagleFolderIds = Array.isArray(itemMeta.folders) ? itemMeta.folders : []
-      const matchedGroups: Array<{ groupId: number; pathSegments: string[] }> = []
-      for (const fid of eagleFolderIds) {
-        const mapped = folderMap.get(fid)
-        if (mapped) matchedGroups.push(mapped)
-      }
+            const originalFile = await findOriginalFileInInfoDir(infoDir, itemMeta)
+            if (!originalFile) {
+              prepared[idx] = { outcome: 'skipped' }
+              continue
+            }
 
-      // Organize physical target path cleanly by primary folder hierarchy (zero file duplication)
-      const destSubDir =
-        matchedGroups.length > 0
-          ? path.join(targetDir, ...matchedGroups[0].pathSegments)
-          : path.join(targetDir, '未分类')
+            const srcStat = await fsp.stat(originalFile)
+            const ext = normalizeExt(itemMeta.ext || path.extname(originalFile))
+            if (!includeOther && classifyExtension(ext) === 'other') {
+              prepared[idx] = { outcome: 'skipped' }
+              continue
+            }
 
-      fs.mkdirSync(destSubDir, { recursive: true })
-      const destFilePath = makeUniqueFilePath(destSubDir, rawName)
+            const rawName = itemMeta.name
+              ? `${sanitizeSegment(itemMeta.name)}${ext}`
+              : sanitizeSegment(path.basename(originalFile))
 
-      // Copy original file (never Eagle's _thumbnail!) and verify integrity
-      await fsp.copyFile(originalFile, destFilePath)
-      const dstStat = await fsp.stat(destFilePath)
-      if (dstStat.size !== srcStat.size) {
-        await fsp.unlink(destFilePath).catch(() => undefined)
-        progress.failed++
-        progress.processed++
-        continue
-      }
+            const eagleFolderIds = Array.isArray(itemMeta.folders) ? itemMeta.folders : []
+            const matchedGroups: Array<{ groupId: number; pathSegments: string[] }> = []
+            for (const fid of eagleFolderIds) {
+              const mapped = folderMap.get(fid)
+              if (mapped) matchedGroups.push(mapped)
+            }
 
-      // Preserve original timestamps
-      const mtimeMs = itemMeta.mtime || itemMeta.modificationTime || Math.floor(srcStat.mtimeMs)
-      const ctimeMs = itemMeta.btime || Math.floor(srcStat.birthtimeMs || mtimeMs)
-      const mtimeDate = new Date(mtimeMs)
-      await fsp.utimes(destFilePath, mtimeDate, mtimeDate).catch(() => undefined)
+            const destSubDir =
+              matchedGroups.length > 0
+                ? path.join(targetDir, ...matchedGroups[0].pathSegments)
+                : path.join(targetDir, '未分类')
 
-      // Index into SQLite
-      const destFileName = path.basename(destFilePath)
-      const mediaType = classifyExtension(ext)
-      const mimeType = getMimeType(ext)
-      const fp = await computeFingerprint(destFilePath, dstStat.size)
-      const note = buildNoteFromEagleMeta(itemMeta)
+            ensureDirCached(destSubDir)
+            const destFilePath = makeUniqueFilePath(destSubDir, rawName, reservedPaths)
 
-      // Fast path for standard images when Eagle already knows dimensions; extract full meta for video/audio/text/PSD
-      let width: number | null = typeof itemMeta.width === 'number' && itemMeta.width > 0 ? itemMeta.width : null
-      let height: number | null = typeof itemMeta.height === 'number' && itemMeta.height > 0 ? itemMeta.height : null
-      let duration: number | null = null
-      let extraMetaJson: string | null = null
-      let textSnippet: string | null = null
+            await fsp.copyFile(originalFile, destFilePath)
+            const dstStat = await fsp.stat(destFilePath)
+            if (dstStat.size !== srcStat.size) {
+              await fsp.unlink(destFilePath).catch(() => undefined)
+              prepared[idx] = { outcome: 'failed' }
+              continue
+            }
 
-      if (mediaType !== 'image' || width == null || height == null || ext === '.psd' || ext === '.psb') {
-        const extracted = await extractAssetMetadata(destFilePath, ext, mediaType)
-        width = extracted.width ?? width
-        height = extracted.height ?? height
-        duration = extracted.duration
-        extraMetaJson = extracted.extraMeta ? JSON.stringify(extracted.extraMeta) : null
-        textSnippet = extracted.textSnippet
-      }
+            const mtimeMs = itemMeta.mtime || itemMeta.modificationTime || Math.floor(srcStat.mtimeMs)
+            const ctimeMs = itemMeta.btime || Math.floor(srcStat.birthtimeMs || mtimeMs)
+            const mtimeDate = new Date(mtimeMs)
+            await fsp.utimes(destFilePath, mtimeDate, mtimeDate).catch(() => undefined)
 
-      const insertRes = insertStmt.run(
-        sourceRoot.id,
-        destFilePath,
-        destFileName,
-        ext,
-        mediaType,
-        mimeType,
-        dstStat.size,
-        ctimeMs,
-        mtimeMs,
-        fp,
-        width,
-        height,
-        duration,
-        extraMetaJson,
-        note,
-        textSnippet,
-        Date.now()
-      )
-      const assetId = Number(insertRes.lastInsertRowid)
+            const destFileName = path.basename(destFilePath)
+            const mediaType = classifyExtension(ext)
+            const mimeType = getMimeType(ext)
+            const fp = await computeFingerprint(destFilePath, dstStat.size)
+            const note = buildNoteFromEagleMeta(itemMeta)
 
-      if (matchedGroups.length > 0) {
-        assignAssetsToGroups(
-          [assetId],
-          matchedGroups.map((g) => g.groupId)
-        )
-      } else {
-        // Place uncategorized Eagle items directly under the top-level Eagle library group
-        assignAssetsToGroups([assetId], [eagleRootGroupId])
-      }
+            let width: number | null = typeof itemMeta.width === 'number' && itemMeta.width > 0 ? itemMeta.width : null
+            let height: number | null = typeof itemMeta.height === 'number' && itemMeta.height > 0 ? itemMeta.height : null
+            let duration: number | null = null
+            let extraMetaJson: string | null = null
+            let textSnippet: string | null = null
 
-      // Generate OUR OWN lightweight WebP thumbnail asynchronously
-      thumbnailQueue.enqueue({
-        assetId,
-        filePath: destFilePath,
-        ext,
-        mediaType,
-        duration
+            if (mediaType !== 'image' || width == null || height == null || ext === '.psd' || ext === '.psb') {
+              const extracted = await extractAssetMetadata(destFilePath, ext, mediaType)
+              width = extracted.width ?? width
+              height = extracted.height ?? height
+              duration = extracted.duration
+              extraMetaJson = extracted.extraMeta ? JSON.stringify(extracted.extraMeta) : null
+              textSnippet = extracted.textSnippet
+            }
+
+            prepared[idx] = {
+              outcome: 'ready',
+              infoDir,
+              destFilePath,
+              destFileName,
+              ext,
+              mediaType,
+              mimeType,
+              fileSize: dstStat.size,
+              ctimeMs,
+              mtimeMs,
+              fp,
+              width,
+              height,
+              duration,
+              extraMetaJson,
+              note,
+              textSnippet,
+              groupIds: matchedGroups.length > 0 ? matchedGroups.map((g) => g.groupId) : [eagleRootGroupId]
+            }
+          } catch {
+            prepared[idx] = { outcome: 'failed' }
+          }
+        }
       })
+      await Promise.all(workers)
 
-      // Optionally queue original Eagle item folder for native batch Recycle Bin removal AFTER copy verification
-      if (opts.deleteOriginals) {
-        infoDirsToTrash.push(infoDir)
+      const pendingThumbJobs: Array<{
+        assetId: number
+        filePath: string
+        ext: string
+        mediaType: ReturnType<typeof classifyExtension>
+        duration: number | null
+      }> = []
+
+      const batchNow = Date.now()
+      db.exec('BEGIN')
+      try {
+        for (const p of prepared) {
+          if (!p || p.outcome === 'skipped') {
+            progress.skipped++
+            progress.processed++
+            continue
+          }
+          if (p.outcome === 'failed') {
+            progress.failed++
+            progress.processed++
+            continue
+          }
+          try {
+            const insertRes = insertStmt.run(
+              sourceRoot.id,
+              p.destFilePath,
+              p.destFileName,
+              p.ext,
+              p.mediaType,
+              p.mimeType,
+              p.fileSize,
+              p.ctimeMs,
+              p.mtimeMs,
+              p.fp,
+              p.width,
+              p.height,
+              p.duration,
+              p.extraMetaJson,
+              p.note,
+              p.textSnippet,
+              batchNow
+            )
+            const assetId = Number(insertRes.lastInsertRowid)
+            for (const gid of p.groupIds) {
+              assignGroupStmt.run(assetId, gid, batchNow)
+            }
+            pendingThumbJobs.push({
+              assetId,
+              filePath: p.destFilePath,
+              ext: p.ext,
+              mediaType: p.mediaType,
+              duration: p.duration
+            })
+            if (opts.deleteOriginals) {
+              infoDirsToTrash.push(p.infoDir)
+            }
+            progress.imported++
+            progress.processed++
+            progress.currentFile = p.destFileName
+          } catch {
+            progress.failed++
+            progress.processed++
+          }
+        }
+        db.exec('COMMIT')
+      } catch (err) {
+        db.exec('ROLLBACK')
+        throw err
       }
 
-      progress.imported++
-      progress.processed++
-      progress.currentFile = destFileName
-    } catch {
-      progress.failed++
-      progress.processed++
+      for (const job of pendingThumbJobs) {
+        thumbnailQueue.enqueue(job)
+      }
+
+      const now = Date.now()
+      if (now - lastEmitAt >= 120 || progress.processed === progress.total) {
+        lastEmitAt = now
+        onProgress({ ...progress })
+      }
     }
 
-    const now = Date.now()
-    if (now - lastEmitAt >= 120 || progress.processed === progress.total) {
-      lastEmitAt = now
-      onProgress({ ...progress })
+    if (opts.deleteOriginals && infoDirsToTrash.length > 0) {
+      const batchRes = await trashItemsBatch(infoDirsToTrash)
+      deletedOriginals = batchRes.succeeded.size
     }
-  }
-
-  if (opts.deleteOriginals && infoDirsToTrash.length > 0) {
-    const batchRes = await trashItemsBatch(infoDirsToTrash)
-    deletedOriginals = batchRes.succeeded.size
-  }
+  }, 3000)
 
   updateSourceRoot(sourceRoot.id, { lastScannedAt: Date.now() })
   progress.running = false

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowUpCircle,
@@ -15,15 +15,99 @@ import {
 import { useLibraryStore } from '../store/useLibraryStore'
 import { AppLogo } from './AppLogo'
 
-export const TitleBar: React.FC = () => {
+const TitleBarUpdateBadge: React.FC = React.memo(() => {
+  const { updateState, openUpdateModal } = useLibraryStore(
+    useShallow((s) => ({
+      updateState: s.updateState,
+      openUpdateModal: s.openUpdateModal
+    }))
+  )
+
+  if (
+    !updateState ||
+    !updateState.release ||
+    (updateState.status !== 'available' &&
+      updateState.status !== 'downloading' &&
+      updateState.status !== 'downloaded')
+  ) {
+    return null
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={openUpdateModal}
+      className="h-6 px-2.5 rounded-full text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
+      style={{
+        backgroundColor: updateState.status === 'downloaded' ? '#059669' : '#0078d4',
+        boxShadow:
+          updateState.status === 'downloaded'
+            ? '0 0 10px rgba(16, 185, 129, 0.4)'
+            : '0 0 10px rgba(0, 120, 212, 0.45)'
+      }}
+      title={
+        updateState.status === 'downloaded'
+          ? `PrismVault v${updateState.release.version} 已下载就绪，点击安装`
+          : updateState.status === 'downloading'
+            ? `正在下载 PrismVault v${updateState.release.version} (${updateState.download?.percent ?? 0}%)`
+            : `发现新版本 PrismVault v${updateState.release.version}，点击查看更新详情`
+      }
+    >
+      {updateState.status === 'downloading' ? (
+        <Download className="w-3 h-3 animate-pulse shrink-0" />
+      ) : (
+        <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+      )}
+      <span className="whitespace-nowrap">
+        {updateState.status === 'downloading'
+          ? `更新中 ${updateState.download?.percent ?? 0}%`
+          : updateState.status === 'downloaded'
+            ? `安装 v${updateState.release.version}`
+            : `有更新 v${updateState.release.version}`}
+      </span>
+    </button>
+  )
+})
+
+TitleBarUpdateBadge.displayName = 'TitleBarUpdateBadge'
+
+const TitleBarScanButton: React.FC = React.memo(() => {
+  const { scanRunning, showToast } = useLibraryStore(
+    useShallow((s) => ({
+      scanRunning: s.scanProgress.running,
+      showToast: s.showToast
+    }))
+  )
+
+  const handleScanAll = async () => {
+    if (scanRunning) return
+    showToast('正在扫描索引文件夹更新...')
+    await window.api.sources.scan()
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleScanAll}
+      disabled={scanRunning}
+      className="h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-60 cursor-pointer transition-colors"
+      style={{ color: 'var(--text-secondary)' }}
+      title="重新扫描全部索引文件夹"
+    >
+      <RefreshCw className={`w-4 h-4 ${scanRunning ? 'animate-spin text-[var(--accent)]' : ''}`} />
+      <span className="hidden xl:inline">{scanRunning ? '扫描中' : '扫描更新'}</span>
+    </button>
+  )
+})
+
+TitleBarScanButton.displayName = 'TitleBarScanButton'
+
+export const TitleBar: React.FC = React.memo(() => {
   const {
     search,
     setSearch,
     theme,
     updateSettings,
-    scanProgress,
-    updateState,
-    openUpdateModal,
     leftPanelOpen,
     rightPanelOpen,
     toggleLeftPanel,
@@ -36,9 +120,6 @@ export const TitleBar: React.FC = () => {
       setSearch: s.setSearch,
       theme: s.settings.theme,
       updateSettings: s.updateSettings,
-      scanProgress: s.scanProgress,
-      updateState: s.updateState,
-      openUpdateModal: s.openUpdateModal,
       leftPanelOpen: s.leftPanelOpen,
       rightPanelOpen: s.rightPanelOpen,
       toggleLeftPanel: s.toggleLeftPanel,
@@ -50,6 +131,16 @@ export const TitleBar: React.FC = () => {
 
   const [localSearch, setLocalSearch] = useState(search)
   const [isMaximized, setIsMaximized] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const onFocusSearch = () => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    }
+    window.addEventListener('pv:focus-search', onFocusSearch)
+    return () => window.removeEventListener('pv:focus-search', onFocusSearch)
+  }, [])
 
   useEffect(() => {
     let mounted = true
@@ -80,12 +171,6 @@ export const TitleBar: React.FC = () => {
     }, 180)
     return () => clearTimeout(t)
   }, [localSearch, search, setSearch])
-
-  const handleScanAll = async () => {
-    if (scanProgress.running) return
-    showToast('正在扫描索引文件夹更新...')
-    await window.api.sources.scan()
-  }
 
   const handleAddSource = async () => {
     const added = await window.api.sources.pickAndAdd()
@@ -129,44 +214,7 @@ export const TitleBar: React.FC = () => {
         </div>
 
         {/* Highlighted Blue Update Button beside Brand Name when a new version is detected */}
-        {updateState &&
-          updateState.release &&
-          (updateState.status === 'available' ||
-            updateState.status === 'downloading' ||
-            updateState.status === 'downloaded') && (
-            <button
-              type="button"
-              onClick={openUpdateModal}
-              className="h-6 px-2.5 rounded-full text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
-              style={{
-                backgroundColor: updateState.status === 'downloaded' ? '#059669' : '#0078d4',
-                boxShadow:
-                  updateState.status === 'downloaded'
-                    ? '0 0 10px rgba(16, 185, 129, 0.4)'
-                    : '0 0 10px rgba(0, 120, 212, 0.45)'
-              }}
-              title={
-                updateState.status === 'downloaded'
-                  ? `PrismVault v${updateState.release.version} 已下载就绪，点击安装`
-                  : updateState.status === 'downloading'
-                    ? `正在下载 PrismVault v${updateState.release.version} (${updateState.download?.percent ?? 0}%)`
-                    : `发现新版本 PrismVault v${updateState.release.version}，点击查看更新详情`
-              }
-            >
-              {updateState.status === 'downloading' ? (
-                <Download className="w-3 h-3 animate-pulse shrink-0" />
-              ) : (
-                <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span className="whitespace-nowrap">
-                {updateState.status === 'downloading'
-                  ? `更新中 ${updateState.download?.percent ?? 0}%`
-                  : updateState.status === 'downloaded'
-                    ? `安装 v${updateState.release.version}`
-                    : `有更新 v${updateState.release.version}`}
-              </span>
-            </button>
-          )}
+        <TitleBarUpdateBadge />
       </div>
 
       {/* Center: Integrated WinUI Search Bar */}
@@ -174,10 +222,22 @@ export const TitleBar: React.FC = () => {
         <div className="prism-search-box flex items-center gap-2 h-8 px-3 rounded-lg border">
           <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
           <input
+            ref={searchInputRef}
             type="text"
             value={localSearch}
             onChange={(e) => setLocalSearch(e.target.value)}
-            placeholder="搜索文件名、备注或路径..."
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                if (localSearch.length > 0) {
+                  setLocalSearch('')
+                  setSearch('')
+                } else {
+                  e.currentTarget.blur()
+                }
+              }
+            }}
+            placeholder="搜索文件名、备注或路径 (Ctrl+F)..."
             className="flex-1 bg-transparent outline-none text-sm placeholder:text-[var(--text-muted)]"
             style={{ color: 'var(--text-primary)' }}
           />
@@ -211,17 +271,7 @@ export const TitleBar: React.FC = () => {
             <span className="hidden lg:inline">添加文件夹</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleScanAll}
-            disabled={scanProgress.running}
-            className="h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-60 cursor-pointer transition-colors"
-            style={{ color: 'var(--text-secondary)' }}
-            title="重新扫描全部索引文件夹"
-          >
-            <RefreshCw className={`w-4 h-4 ${scanProgress.running ? 'animate-spin text-[var(--accent)]' : ''}`} />
-            <span className="hidden xl:inline">{scanProgress.running ? '扫描中' : '扫描更新'}</span>
-          </button>
+          <TitleBarScanButton />
 
           <button
             type="button"
@@ -325,4 +375,6 @@ export const TitleBar: React.FC = () => {
       </div>
     </header>
   )
-}
+})
+
+TitleBar.displayName = 'TitleBar'

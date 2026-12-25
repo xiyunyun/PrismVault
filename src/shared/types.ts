@@ -694,7 +694,7 @@ export interface XiyunApi {
     onDragOutEnded: (cb: () => void) => () => void
     onQuickSearchOpened: (cb: () => void) => () => void
     onWindowMaximized: (cb: (maximized: boolean) => void) => () => void
-    onWebClipperImported: (cb: (info: { count: number; label: string }) => void) => () => void
+    onWebClipperImported: (cb: (info: { count: number; label: string; duplicate?: boolean }) => void) => () => void
     onTrashProgress: (cb: (progress: TrashProgress) => void) => () => void
   }
 }

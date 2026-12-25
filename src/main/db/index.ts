@@ -10,6 +10,15 @@ let defaultCacheDirPath = ''
 let activeCacheDirPath = ''
 let defaultClipboardDirPath = ''
 let activeClipboardDirPath = ''
+let shuttingDown = false
+
+export function isShuttingDown(): boolean {
+  return shuttingDown
+}
+
+export function setShuttingDown(value: boolean): void {
+  shuttingDown = value
+}
 
 export function getDataRoot(): string {
   if (process.env.XIYUN_DATA_DIR) {
@@ -98,6 +107,7 @@ export function initDatabase(): DatabaseSync {
   const db = new DatabaseSync(dbFilePath)
 
   db.exec('PRAGMA journal_mode = WAL;')
+  db.exec('PRAGMA busy_timeout = 5000;')
   db.exec('PRAGMA foreign_keys = ON;')
   db.exec('PRAGMA synchronous = NORMAL;')
   db.exec('PRAGMA temp_store = MEMORY;')
@@ -139,12 +149,12 @@ export function initDatabase(): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_assets_root_id ON assets(root_id);
     CREATE INDEX IF NOT EXISTS idx_assets_media_type ON assets(media_type);
-    CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(status);
     CREATE INDEX IF NOT EXISTS idx_assets_fingerprint ON assets(fingerprint);
     CREATE INDEX IF NOT EXISTS idx_assets_created ON assets(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_assets_modified ON assets(modified_at DESC);
     CREATE INDEX IF NOT EXISTS idx_assets_size ON assets(file_size DESC);
     CREATE INDEX IF NOT EXISTS idx_assets_name ON assets(file_name COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_assets_file_path_lower ON assets(LOWER(file_path));
     CREATE INDEX IF NOT EXISTS idx_assets_status_modified ON assets(status, modified_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_assets_status_created ON assets(status, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_assets_status_size ON assets(status, file_size DESC, id DESC);
@@ -172,6 +182,7 @@ export function initDatabase(): DatabaseSync {
     );
 
     CREATE INDEX IF NOT EXISTS idx_asset_groups_group ON asset_groups(group_id);
+    CREATE INDEX IF NOT EXISTS idx_groups_parent_sort ON groups(parent_id, sort_order, created_at);
 
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
@@ -234,12 +245,12 @@ export function initDatabase(): DatabaseSync {
 
           CREATE INDEX IF NOT EXISTS idx_assets_root_id ON assets(root_id);
           CREATE INDEX IF NOT EXISTS idx_assets_media_type ON assets(media_type);
-          CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(status);
           CREATE INDEX IF NOT EXISTS idx_assets_fingerprint ON assets(fingerprint);
           CREATE INDEX IF NOT EXISTS idx_assets_created ON assets(created_at DESC);
           CREATE INDEX IF NOT EXISTS idx_assets_modified ON assets(modified_at DESC);
           CREATE INDEX IF NOT EXISTS idx_assets_size ON assets(file_size DESC);
           CREATE INDEX IF NOT EXISTS idx_assets_name ON assets(file_name COLLATE NOCASE);
+          CREATE INDEX IF NOT EXISTS idx_assets_file_path_lower ON assets(LOWER(file_path));
           CREATE INDEX IF NOT EXISTS idx_assets_status_modified ON assets(status, modified_at DESC, id DESC);
           CREATE INDEX IF NOT EXISTS idx_assets_status_created ON assets(status, created_at DESC, id DESC);
           CREATE INDEX IF NOT EXISTS idx_assets_status_size ON assets(status, file_size DESC, id DESC);
@@ -282,6 +293,12 @@ export function initDatabase(): DatabaseSync {
     console.warn('[DB] v0.5.0 column migration warning:', err)
   }
 
+  try {
+    db.exec('DROP INDEX IF EXISTS idx_assets_status;')
+  } catch {
+    // ignore
+  }
+
   // Seamless v0.8.0 column migration: structured group folder binding (source_root_id + linked_dir_path)
   try {
     const gCols = db.prepare(`PRAGMA table_info(groups)`).all() as Array<{ name: string }>
@@ -297,122 +314,138 @@ export function initDatabase(): DatabaseSync {
       db.exec(`UPDATE groups SET group_kind = 'structured' WHERE linked_dir_path IS NOT NULL;`)
     }
 
+    const uvRow = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
+    const userVersion = Number(uvRow?.user_version ?? 0)
+
     // Backfill legacy structured & Eagle-migrated groups created before v0.8.0/v0.9.0
     // so they are accurately categorized under 'structured' (索引结构目录) with linked_dir_path restored.
-    try {
-      const roots = db.prepare(`SELECT id, path, alias FROM source_roots`).all() as Array<{
-        id: number
-        path: string
-        alias: string
-      }>
-      if (roots.length > 0) {
-        const rootByNormName = new Map<string, { id: number; path: string; alias: string }>()
-        const rootById = new Map<number, { id: number; path: string; alias: string }>()
-        for (const r of roots) {
-          rootById.set(Number(r.id), { id: Number(r.id), path: r.path, alias: r.alias })
-          const strippedAlias = r.alias.replace(/\s*\([A-Za-z]:\)\s*$/, '').trim().toLowerCase()
-          const baseName = path.basename(r.path).trim().toLowerCase()
-          if (strippedAlias && !rootByNormName.has(strippedAlias)) rootByNormName.set(strippedAlias, r)
-          if (baseName && !rootByNormName.has(baseName)) rootByNormName.set(baseName, r)
-        }
-
-        const topVirtualGroups = db
-          .prepare(
-            `SELECT id, name, source_root_id, linked_dir_path
-             FROM groups
-             WHERE parent_id IS NULL AND group_kind = 'virtual'`
-          )
-          .all() as Array<{
+    // Gated by PRAGMA user_version so this runs only once and never mutates later user-created virtual groups.
+    if (userVersion < 1) {
+      try {
+        const roots = db.prepare(`SELECT id, path, alias FROM source_roots`).all() as Array<{
           id: number
-          name: string
-          source_root_id: number | null
-          linked_dir_path: string | null
+          path: string
+          alias: string
         }>
+        if (roots.length > 0) {
+          const rootByNormName = new Map<string, { id: number; path: string; alias: string }>()
+          const rootById = new Map<number, { id: number; path: string; alias: string }>()
+          for (const r of roots) {
+            rootById.set(Number(r.id), { id: Number(r.id), path: r.path, alias: r.alias })
+            const strippedAlias = r.alias.replace(/\s*\([A-Za-z]:\)\s*$/, '').trim().toLowerCase()
+            const baseName = path.basename(r.path).trim().toLowerCase()
+            if (strippedAlias && !rootByNormName.has(strippedAlias)) rootByNormName.set(strippedAlias, r)
+            if (baseName && !rootByNormName.has(baseName)) rootByNormName.set(baseName, r)
+          }
 
-        const sanitizeSeg = (s: string) =>
-          s
-            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-            .replace(/[. ]+$/, '')
-            .trim() || '未命名'
-
-        const getChildrenStmt = db.prepare(`SELECT id, name, linked_dir_path FROM groups WHERE parent_id = ?`)
-        const updateGroupStmt = db.prepare(
-          `UPDATE groups SET group_kind = 'structured', source_root_id = ?, linked_dir_path = ? WHERE id = ?`
-        )
-
-        const markSubtreeStructured = (groupId: number, rootId: number, dirPath: string) => {
-          updateGroupStmt.run(rootId, dirPath, groupId)
-          const children = getChildrenStmt.all(groupId) as Array<{
+          const topVirtualGroups = db
+            .prepare(
+              `SELECT id, name, source_root_id, linked_dir_path
+               FROM groups
+               WHERE parent_id IS NULL AND group_kind = 'virtual'`
+            )
+            .all() as Array<{
             id: number
             name: string
+            source_root_id: number | null
             linked_dir_path: string | null
           }>
-          for (const child of children) {
-            const rawCandidate = path.join(dirPath, child.name)
-            const sanitizedCandidate = path.join(dirPath, sanitizeSeg(child.name))
-            const nextDir =
-              child.linked_dir_path ||
-              (fs.existsSync(rawCandidate)
-                ? rawCandidate
-                : fs.existsSync(sanitizedCandidate)
-                  ? sanitizedCandidate
-                  : rawCandidate)
-            markSubtreeStructured(Number(child.id), rootId, nextDir)
+
+          const sanitizeSeg = (s: string) =>
+            s
+              .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+              .replace(/[. ]+$/, '')
+              .trim() || '未命名'
+
+          const getChildrenStmt = db.prepare(`SELECT id, name, linked_dir_path FROM groups WHERE parent_id = ?`)
+          const updateGroupStmt = db.prepare(
+            `UPDATE groups SET group_kind = 'structured', source_root_id = ?, linked_dir_path = ? WHERE id = ?`
+          )
+
+          const markSubtreeStructured = (groupId: number, rootId: number, dirPath: string) => {
+            updateGroupStmt.run(rootId, dirPath, groupId)
+            const children = getChildrenStmt.all(groupId) as Array<{
+              id: number
+              name: string
+              linked_dir_path: string | null
+            }>
+            for (const child of children) {
+              const rawCandidate = path.join(dirPath, child.name)
+              const sanitizedCandidate = path.join(dirPath, sanitizeSeg(child.name))
+              const nextDir =
+                child.linked_dir_path ||
+                (fs.existsSync(rawCandidate)
+                  ? rawCandidate
+                  : fs.existsSync(sanitizedCandidate)
+                    ? sanitizedCandidate
+                    : rawCandidate)
+              markSubtreeStructured(Number(child.id), rootId, nextDir)
+            }
           }
-        }
 
-        for (const g of topVirtualGroups) {
-          const gid = Number(g.id)
-          let matchedRoot =
-            g.source_root_id != null
-              ? rootById.get(Number(g.source_root_id))
-              : rootByNormName.get(g.name.trim().toLowerCase())
+          for (const g of topVirtualGroups) {
+            const gid = Number(g.id)
+            let matchedRoot =
+              g.source_root_id != null
+                ? rootById.get(Number(g.source_root_id))
+                : rootByNormName.get(g.name.trim().toLowerCase())
 
-          // Fallback for Eagle libraries whose target folder name differs from library name:
-          // if group has children and its subtree's assets belong overwhelmingly to one root that contains matching child dir(s)
-          if (!matchedRoot) {
-            const directChildren = getChildrenStmt.all(gid) as Array<{ id: number; name: string }>
-            if (directChildren.length > 0) {
-              const rootHit = db
-                .prepare(
-                  `WITH RECURSIVE tree(id) AS (
-                     SELECT ?
-                     UNION ALL
-                     SELECT c.id FROM groups c JOIN tree t ON c.parent_id = t.id
-                   )
-                   SELECT a.root_id AS root_id, COUNT(*) AS cnt
-                   FROM asset_groups ag
-                   JOIN assets a ON a.id = ag.asset_id
-                   WHERE ag.group_id IN (SELECT id FROM tree)
-                   GROUP BY a.root_id
-                   ORDER BY cnt DESC
-                   LIMIT 2`
-                )
-                .all(gid) as Array<{ root_id: number; cnt: number }>
-
-              if (rootHit.length === 1 && Number(rootHit[0].cnt) > 0) {
-                const candidate = rootById.get(Number(rootHit[0].root_id))
-                if (candidate && fs.existsSync(candidate.path)) {
-                  const hasMatchingSubdir = directChildren.some(
-                    (c) =>
-                      fs.existsSync(path.join(candidate.path, c.name)) ||
-                      fs.existsSync(path.join(candidate.path, sanitizeSeg(c.name)))
+            // Fallback for Eagle libraries whose target folder name differs from library name:
+            // if group has children and its subtree's assets belong overwhelmingly to one root that contains matching child dir(s)
+            if (!matchedRoot) {
+              const directChildren = getChildrenStmt.all(gid) as Array<{ id: number; name: string }>
+              if (directChildren.length > 0) {
+                const rootHit = db
+                  .prepare(
+                    `WITH RECURSIVE tree(id) AS (
+                       SELECT ?
+                       UNION ALL
+                       SELECT c.id FROM groups c JOIN tree t ON c.parent_id = t.id
+                     )
+                     SELECT a.root_id AS root_id, COUNT(*) AS cnt
+                     FROM asset_groups ag
+                     JOIN assets a ON a.id = ag.asset_id
+                     WHERE ag.group_id IN (SELECT id FROM tree)
+                     GROUP BY a.root_id
+                     ORDER BY cnt DESC
+                     LIMIT 2`
                   )
-                  if (hasMatchingSubdir) {
-                    matchedRoot = candidate
+                  .all(gid) as Array<{ root_id: number; cnt: number }>
+
+                if (rootHit.length === 1 && Number(rootHit[0].cnt) > 0) {
+                  const candidate = rootById.get(Number(rootHit[0].root_id))
+                  if (candidate && fs.existsSync(candidate.path)) {
+                    const hasMatchingSubdir = directChildren.some(
+                      (c) =>
+                        fs.existsSync(path.join(candidate.path, c.name)) ||
+                        fs.existsSync(path.join(candidate.path, sanitizeSeg(c.name)))
+                    )
+                    if (hasMatchingSubdir) {
+                      matchedRoot = candidate
+                    }
                   }
                 }
               }
             }
-          }
 
-          if (matchedRoot) {
-            markSubtreeStructured(gid, Number(matchedRoot.id), g.linked_dir_path || path.resolve(matchedRoot.path))
+            if (matchedRoot) {
+              markSubtreeStructured(gid, Number(matchedRoot.id), g.linked_dir_path || path.resolve(matchedRoot.path))
+            }
           }
         }
+        db.exec('PRAGMA user_version = 1;')
+      } catch (repairErr) {
+        console.warn('[DB] structured groups backfill warning:', repairErr)
       }
-    } catch (repairErr) {
-      console.warn('[DB] structured groups backfill warning:', repairErr)
+    }
+
+    if (userVersion < 2) {
+      try {
+        db.exec(`UPDATE assets SET ext = LOWER(ext) WHERE ext != LOWER(ext);`)
+        db.exec('PRAGMA user_version = 2;')
+      } catch (extErr) {
+        console.warn('[DB] ext lowercase migration warning:', extErr)
+      }
     }
   } catch (err) {
     console.warn('[DB] v0.8.0 groups column migration warning:', err)

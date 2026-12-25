@@ -143,6 +143,7 @@ interface LibraryState {
   groups: GroupNode[]
   stats: LibraryStats
   assets: Asset[]
+  assetById: Map<number, Asset>
   totalAssets: number
 
   // Active filter & sort state
@@ -174,6 +175,7 @@ interface LibraryState {
   internalDragAssetIds: number[]
   settingsOpen: boolean
   settingsInitialTab: 'sources' | 'media' | 'controls' | 'webclipper' | 'appearance' | 'about'
+  settingsBusy: boolean
   leftPanelOpen: boolean
   rightPanelOpen: boolean
   scanProgress: ScanProgress
@@ -199,9 +201,9 @@ interface LibraryState {
   // Actions
   init: () => Promise<void>
   refreshMetadata: () => Promise<void>
-  refreshAssets: () => Promise<void>
+  refreshAssets: (opts?: { preservePagination?: boolean }) => Promise<void>
   loadMoreAssets: () => Promise<void>
-  refreshAll: () => Promise<void>
+  refreshAll: (opts?: { fromEvent?: boolean }) => Promise<void>
 
   setSmartView: (view: SmartView) => void
   toggleMediaType: (type: MediaType, multi: boolean) => void
@@ -227,7 +229,9 @@ interface LibraryState {
   resetFilters: () => void
 
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
+  updateAppearanceLocal: (patch: Partial<Pick<AppSettings, 'customBgOpacity' | 'customBgBlur' | 'fontSize'>>) => void
   setCardSizeLocal: (cardSize: number) => void
+  setSettingsBusy: (busy: boolean) => void
 
   selectAsset: (id: number, opts?: { ctrl?: boolean; shift?: boolean }) => void
   setSelectedIds: (ids: number[]) => void
@@ -299,6 +303,18 @@ interface LibraryState {
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let toastCounter = 0
 let querySeq = 0
+let metadataSeq = 0
+let activeRefreshAll: Promise<void> | null = null
+let pendingRefreshAll = false
+let lastRefreshAllDoneAt = 0
+
+function buildAssetMap(items: Asset[]): Map<number, Asset> {
+  const map = new Map<number, Asset>()
+  for (let i = 0; i < items.length; i++) {
+    map.set(items[i].id, items[i])
+  }
+  return map
+}
 
 function buildFilter(state: LibraryState, opts?: { limit?: number; offset?: number }): AssetQueryFilter {
   return {
@@ -332,6 +348,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   groups: [],
   stats: EMPTY_STATS,
   assets: [],
+  assetById: new Map(),
   totalAssets: 0,
 
   smartView: 'all',
@@ -361,6 +378,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   internalDragAssetIds: [],
   settingsOpen: false,
   settingsInitialTab: 'sources',
+  settingsBusy: false,
   leftPanelOpen: true,
   rightPanelOpen: true,
   scanProgress: { running: false, scanned: 0, added: 0, updated: 0, relinked: 0, missing: 0 },
@@ -408,23 +426,27 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   refreshMetadata: async () => {
+    const seq = ++metadataSeq
     const [sources, groups, stats] = await Promise.all([
       window.api.sources.list(),
       window.api.groups.listTree(),
       window.api.assets.getStats()
     ])
+    if (seq !== metadataSeq) return
     set({ sources, groups, stats })
   },
 
-  refreshAssets: async () => {
+  refreshAssets: async (opts) => {
     const seq = ++querySeq
     set({ loading: true })
     try {
       const state = get()
       const prevPreviewId = state.previewAssetId
       const prevPreviewIdx = prevPreviewId != null ? state.assets.findIndex((a) => a.id === prevPreviewId) : -1
-      // Keep already-loaded pagination depth when refreshing in-place so deep browsing (>2400) never loses position
-      const desiredLimit = Math.max(PAGE_SIZE, Math.min(state.assets.length || PAGE_SIZE, 10000))
+      // Keep already-loaded pagination depth only when refreshing in-place so filter/sort switches reset to PAGE_SIZE
+      const desiredLimit = opts?.preservePagination
+        ? Math.max(PAGE_SIZE, Math.min(state.assets.length || PAGE_SIZE, 10000))
+        : PAGE_SIZE
       const result = await window.api.assets.query(buildFilter(state, { limit: desiredLimit, offset: 0 }))
       if (seq !== querySeq) return
 
@@ -457,19 +479,23 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         }
       }
 
-      set((s) => ({
-        assets: items,
-        totalAssets: result.total,
-        hasMoreAssets: result.hasMore,
-        loading: false,
-        loadingMore: false,
-        selectedIds:
-          nextPreviewId != null && s.previewAssetId != null
-            ? [nextPreviewId]
-            : s.selectedIds.filter((id) => validSet.has(id)),
-        previewAssetId: nextPreviewId,
-        compareAssetIds: s.compareAssetIds.filter((id) => validSet.has(id))
-      }))
+      set((s) => {
+        const nextCompare = s.compareAssetIds.filter((id) => validSet.has(id))
+        return {
+          assets: items,
+          assetById: buildAssetMap(items),
+          totalAssets: result.total,
+          hasMoreAssets: result.hasMore,
+          loading: false,
+          loadingMore: false,
+          selectedIds:
+            nextPreviewId != null && s.previewAssetId != null
+              ? [nextPreviewId]
+              : s.selectedIds.filter((id) => validSet.has(id)),
+          previewAssetId: nextPreviewId,
+          compareAssetIds: nextCompare.length >= 2 ? nextCompare : []
+        }
+      })
     } catch {
       if (seq === querySeq) set({ loading: false })
     }
@@ -489,8 +515,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         const seen = new Set(s.assets.map((a) => a.id))
         const appended = result.items.filter((a) => !seen.has(a.id))
         const nextAssets = appended.length > 0 ? [...s.assets, ...appended] : s.assets
+        const nextAssetById = appended.length > 0 ? buildAssetMap(nextAssets) : s.assetById
         return {
           assets: nextAssets,
+          assetById: nextAssetById,
           totalAssets: result.total,
           hasMoreAssets: result.hasMore && appended.length > 0,
           loadingMore: false
@@ -501,8 +529,28 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
   },
 
-  refreshAll: async () => {
-    await Promise.all([get().refreshMetadata(), get().refreshAssets()])
+  refreshAll: async (opts) => {
+    if (opts?.fromEvent && !activeRefreshAll && Date.now() - lastRefreshAllDoneAt < 250) {
+      return
+    }
+    if (activeRefreshAll) {
+      pendingRefreshAll = true
+      return activeRefreshAll
+    }
+    const run = (async () => {
+      try {
+        await Promise.all([get().refreshMetadata(), get().refreshAssets({ preservePagination: true })])
+      } finally {
+        lastRefreshAllDoneAt = Date.now()
+        activeRefreshAll = null
+        if (pendingRefreshAll) {
+          pendingRefreshAll = false
+          await get().refreshAll()
+        }
+      }
+    })()
+    activeRefreshAll = run
+    return run
   },
 
   setSmartView: (smartView) => {
@@ -766,11 +814,23 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ settings: next })
   },
 
+  updateAppearanceLocal: (patch) => {
+    set((state) => {
+      const next = { ...state.settings, ...patch }
+      if (patch.fontSize !== undefined) {
+        applyTypographyToDocument(next.fontFamily, next.fontSize)
+      }
+      return { settings: next }
+    })
+  },
+
   setCardSizeLocal: (cardSize) => {
     set((state) =>
       state.settings.cardSize === cardSize ? state : { settings: { ...state.settings, cardSize } }
     )
   },
+
+  setSettingsBusy: (settingsBusy) => set({ settingsBusy }),
 
   selectAsset: (id, opts) => {
     const state = get()
@@ -818,15 +878,55 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         ? forceValue
         : !(targetAssets.length > 0 && targetAssets.every((a) => a.isFavorite))
 
-    // Optimistic update
-    set((s) => ({
-      assets:
-        s.smartView === 'favorites' && !nextVal
-          ? s.assets.filter((a) => !idSet.has(a.id))
-          : s.assets.map((a) => (idSet.has(a.id) ? { ...a, isFavorite: nextVal } : a))
-    }))
+    const prevAssets = state.assets
+    const prevAssetById = state.assetById
+    const prevPreviewId = state.previewAssetId
+    const prevSelectedIds = state.selectedIds
+    const prevCompareIds = state.compareAssetIds
 
-    await window.api.assets.setFavorite(ids, nextVal)
+    // Optimistic update
+    set((s) => {
+      if (s.smartView === 'favorites' && !nextVal) {
+        const nextAssets = s.assets.filter((a) => !idSet.has(a.id))
+        let nextPreviewId = s.previewAssetId
+        if (s.previewAssetId != null && idSet.has(s.previewAssetId)) {
+          const oldIdx = s.assets.findIndex((a) => a.id === s.previewAssetId)
+          nextPreviewId =
+            nextAssets.length > 0 ? nextAssets[Math.min(Math.max(0, oldIdx), nextAssets.length - 1)].id : null
+        }
+        const nextSelectedIds =
+          s.previewAssetId != null && nextPreviewId != null && nextPreviewId !== s.previewAssetId
+            ? [nextPreviewId]
+            : s.selectedIds.filter((id) => !idSet.has(id))
+        const filteredCompare = s.compareAssetIds.filter((id) => !idSet.has(id))
+        return {
+          assets: nextAssets,
+          assetById: buildAssetMap(nextAssets),
+          previewAssetId: nextPreviewId,
+          selectedIds: nextSelectedIds,
+          compareAssetIds: filteredCompare.length >= 2 ? filteredCompare : []
+        }
+      }
+      const nextAssets = s.assets.map((a) => (idSet.has(a.id) ? { ...a, isFavorite: nextVal } : a))
+      return {
+        assets: nextAssets,
+        assetById: buildAssetMap(nextAssets)
+      }
+    })
+
+    try {
+      await window.api.assets.setFavorite(ids, nextVal)
+    } catch {
+      set({
+        assets: prevAssets,
+        assetById: prevAssetById,
+        previewAssetId: prevPreviewId,
+        selectedIds: prevSelectedIds,
+        compareAssetIds: prevCompareIds
+      })
+      get().showToast('收藏状态更新失败，请重试', 'error')
+      return
+    }
     get().showToast(
       nextVal
         ? ids.length > 1
@@ -902,12 +1002,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     } else {
       const single = await window.api.assets.getById(assetId)
       if (single) {
-        set((s) => ({
-          assets: [single, ...s.assets.filter((a) => a.id !== single.id)],
-          selectedIds: [assetId],
-          lastClickedId: assetId,
-          previewAssetId: assetId
-        }))
+        set((s) => {
+          const nextAssets = [single, ...s.assets.filter((a) => a.id !== single.id)]
+          return {
+            assets: nextAssets,
+            assetById: buildAssetMap(nextAssets),
+            selectedIds: [assetId],
+            lastClickedId: assetId,
+            previewAssetId: assetId
+          }
+        })
       }
     }
   },
@@ -960,7 +1064,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           dominantColors: hit.dominantColors && hit.dominantColors.length > 0 ? hit.dominantColors : a.dominantColors
         }
       })
-      return changed ? { assets: nextAssets } : state
+      return changed ? { assets: nextAssets, assetById: buildAssetMap(nextAssets) } : state
     })
   },
 
@@ -968,9 +1072,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set((state) => {
       const idx = state.assets.findIndex((a) => a.id === id)
       if (idx === -1 || state.assets[idx].note === note) return state
+      const updatedAsset = { ...state.assets[idx], note }
       const nextAssets = state.assets.slice()
-      nextAssets[idx] = { ...nextAssets[idx], note }
-      return { assets: nextAssets }
+      nextAssets[idx] = updatedAsset
+      const nextAssetById = new Map(state.assetById)
+      nextAssetById.set(id, updatedAsset)
+      return { assets: nextAssets, assetById: nextAssetById }
     })
   },
 

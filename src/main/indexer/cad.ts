@@ -8,6 +8,7 @@ import { isDxfExt } from '@shared/mediaTypes'
 import { extractDwgEmbeddedPreviewFast } from './dwgHeaderPreview'
 
 const WORKER_TIMEOUT_MS = 35_000
+const IDLE_TERMINATE_MS = 75_000
 const MAX_BG_VECTOR_THUMB_BYTES = 12 * 1024 * 1024 // 12 MB cap for background vector thumb generation
 const MAX_CACHE_ENTRIES = 3
 const MAX_CACHE_BYTES = 80 * 1024 * 1024 // 80 MB total RAM budget for parsed CAD vector batches
@@ -36,8 +37,30 @@ class CadWorkerPool {
   private seq = 0
   private activeJob: PendingJob | null = null
   private queue: Array<{ filePath: string; resolve: (data: CadPreviewData) => void }> = []
+  private inFlight = new Map<string, Promise<CadPreviewData>>()
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
   private cache = new Map<string, { data: CadPreviewData; bytes: number }>()
   private cacheTotalBytes = 0
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  private scheduleIdleTerminate(): void {
+    this.clearIdleTimer()
+    if (!this.worker || this.activeJob || this.queue.length > 0) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (!this.activeJob && this.queue.length === 0 && this.worker) {
+        const w = this.worker
+        this.worker = null
+        w.terminate().catch(() => undefined)
+      }
+    }, IDLE_TERMINATE_MS)
+  }
 
   private ensureWorker(): Worker {
     if (this.worker) return this.worker
@@ -158,19 +181,35 @@ class CadWorkerPool {
       }
     }
 
-    const result = await new Promise<CadPreviewData>((resolve) => {
-      this.queue.push({ filePath, resolve })
-      this.pump()
-    })
+    const existingInFlight = this.inFlight.get(cacheKey)
+    if (existingInFlight) return existingInFlight
 
-    if (result.ok && cacheKey) {
-      this.putCache(cacheKey, result)
+    const task = (async () => {
+      const result = await new Promise<CadPreviewData>((resolve) => {
+        this.queue.push({ filePath, resolve })
+        this.pump()
+      })
+      if (result.ok && cacheKey) {
+        this.putCache(cacheKey, result)
+      }
+      return result
+    })()
+
+    this.inFlight.set(cacheKey, task)
+    try {
+      return await task
+    } finally {
+      this.inFlight.delete(cacheKey)
     }
-    return result
   }
 
   private pump(): void {
-    if (this.activeJob || this.queue.length === 0) return
+    if (this.activeJob) return
+    if (this.queue.length === 0) {
+      this.scheduleIdleTerminate()
+      return
+    }
+    this.clearIdleTimer()
     const next = this.queue.shift()!
     const id = ++this.seq
     const w = this.ensureWorker()
@@ -186,11 +225,13 @@ class CadWorkerPool {
   }
 
   dispose(): void {
+    this.clearIdleTimer()
     if (this.activeJob) {
       clearTimeout(this.activeJob.timer)
       this.activeJob = null
     }
     this.queue = []
+    this.inFlight.clear()
     if (this.worker) {
       this.worker.terminate().catch(() => undefined)
       this.worker = null
