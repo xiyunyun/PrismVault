@@ -6,24 +6,31 @@ import {
   AlertCircle,
   ArrowLeft,
   Camera,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   Code,
+  Contrast,
   Copy,
   Crop,
   ExternalLink,
   Eye,
   File,
+  FlipHorizontal2,
   FolderOpen,
   Heart,
-  Maximize2,
+  ImageDown,
+  ImagePlus,
   Music,
+  Pin,
   Pipette,
   RefreshCw,
+  Repeat,
   RotateCcw,
   RotateCw,
   Save,
+  Scissors,
   ZoomIn,
   ZoomOut
 } from 'lucide-react'
@@ -105,6 +112,8 @@ const ImageStage: React.FC<{
   fileUrl: string
   wheelMode: 'zoom' | 'navigate'
   alphaBackdrop: AlphaBackdropMode
+  flipH: boolean
+  grayscale: boolean
   eyedropperActive: boolean
   onPickColor: (hex: string, rgb: string) => void
   onAlphaDetected: (hasAlpha: boolean) => void
@@ -116,6 +125,8 @@ const ImageStage: React.FC<{
   fileUrl,
   wheelMode,
   alphaBackdrop,
+  flipH,
+  grayscale,
   eyedropperActive,
   onPickColor,
   onAlphaDetected,
@@ -127,6 +138,8 @@ const ImageStage: React.FC<{
   const imgRef = useRef<HTMLImageElement>(null)
   const eyedropperCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const tfRef = useRef<TransformState>({ scale: 1, x: 0, y: 0, rotation: 0 })
+  const flipHRef = useRef(flipH)
+  flipHRef.current = flipH
   const [eyedropperSample, setEyedropperSample] = useState<{
     x: number
     y: number
@@ -183,21 +196,22 @@ const ImageStage: React.FC<{
       const ctx = canvas.getContext('2d', { willReadFrequently: true })
       if (!ctx) return null
 
-      // Account for 90-degree cumulative rotation cleanly
+      // Account for screen-space horizontal flip (applied after rotation) then 90-degree rotation
       const rot = (((tfRef.current.rotation % 360) + 360) % 360)
       const u = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
       const v = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)))
-      let nu = u
+      const uf = flipHRef.current ? 1 - u : u
+      let nu = uf
       let nv = v
       if (rot === 90) {
         nu = v
-        nv = 1 - u
+        nv = 1 - uf
       } else if (rot === 180) {
-        nu = 1 - u
+        nu = 1 - uf
         nv = 1 - v
       } else if (rot === 270) {
         nu = 1 - v
-        nv = u
+        nv = uf
       }
       const px = Math.min(canvas.width - 1, Math.max(0, Math.floor(nu * canvas.width)))
       const py = Math.min(canvas.height - 1, Math.max(0, Math.floor(nv * canvas.height)))
@@ -239,7 +253,7 @@ const ImageStage: React.FC<{
       if (!img) return
       const { scale, x, y, rotation } = tfRef.current
       img.style.transition = animate ? 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)' : 'none'
-      img.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale}) rotate(${rotation}deg)`
+      img.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale}) scaleX(${flipHRef.current ? -1 : 1}) rotate(${rotation}deg)`
       onZoomDisplayChange(scale)
       setCanPan(scale > 1.005)
     },
@@ -256,6 +270,10 @@ const ImageStage: React.FC<{
     },
     [applyTransform]
   )
+
+  useEffect(() => {
+    applyTransform(true)
+  }, [flipH, applyTransform])
 
   useEffect(() => {
     tfRef.current = { scale: 1, x: 0, y: 0, rotation: 0 }
@@ -459,7 +477,7 @@ const ImageStage: React.FC<{
       onPointerLeave={() => {
         if (eyedropperActive) setEyedropperSample(null)
       }}
-      className="w-full h-full flex items-center justify-center overflow-hidden relative select-none"
+      className="w-full h-full flex items-center justify-center overflow-hidden relative select-none pb-12"
       style={{
         cursor: eyedropperActive ? 'crosshair' : canPan ? (isDragging ? 'grabbing' : 'grab') : 'zoom-in',
         touchAction: 'none'
@@ -490,6 +508,7 @@ const ImageStage: React.FC<{
             : ''
         }`}
         style={{
+          filter: grayscale ? 'grayscale(100%)' : 'none',
           willChange: 'transform',
           transformOrigin: 'center center'
         }}
@@ -533,8 +552,10 @@ export const InlinePreview: React.FC = () => {
     previewAssetId,
     setPreviewAssetId,
     openImageCrop,
+    openVideoClip,
     toggleFavorite,
     patchThumbReady,
+    refreshMetadata,
     refreshAssets,
     showToast,
     confirm
@@ -549,8 +570,10 @@ export const InlinePreview: React.FC = () => {
       previewAssetId: s.previewAssetId,
       setPreviewAssetId: s.setPreviewAssetId,
       openImageCrop: s.openImageCrop,
+      openVideoClip: s.openVideoClip,
       toggleFavorite: s.toggleFavorite,
       patchThumbReady: s.patchThumbReady,
+      refreshMetadata: s.refreshMetadata,
       refreshAssets: s.refreshAssets,
       showToast: s.showToast,
       confirm: s.confirm
@@ -588,19 +611,25 @@ export const InlinePreview: React.FC = () => {
 
   // Release <video> decoder promptly when switching assets or unmounting
   useEffect(() => {
+    if (!asset || asset.mediaType !== 'video') return
+    const vid = videoElRef.current
+    if (!vid) return
+    const url = getFileMediaUrl(asset.id)
+    if (vid.getAttribute('src') !== url) {
+      vid.src = url
+      vid.load()
+      vid.play().catch(() => undefined)
+    }
     return () => {
-      const vid = videoElRef.current
-      if (vid) {
-        try {
-          vid.pause()
-          vid.removeAttribute('src')
-          vid.load()
-        } catch {
-          // ignore
-        }
+      try {
+        vid.pause()
+        vid.removeAttribute('src')
+        vid.load()
+      } catch {
+        // ignore
       }
     }
-  }, [asset?.id])
+  }, [asset?.id, asset?.mediaType])
 
   // Edge floating navigation buttons with 2-second auto-fade
   const [showLeftEdge, setShowLeftEdge] = useState(false)
@@ -612,12 +641,23 @@ export const InlinePreview: React.FC = () => {
 
   const [zoomScale, setZoomScale] = useState(1)
   const [rotationDeg, setRotationDeg] = useState(0)
+  const [flipH, setFlipH] = useState(false)
+  const [grayscale, setGrayscale] = useState(false)
   const [saveRotMenuOpen, setSaveRotMenuOpen] = useState(false)
+  const [copyMenuOpen, setCopyMenuOpen] = useState(false)
   const [savingRotation, setSavingRotation] = useState(false)
+  const copyMenuRef = useRef<HTMLDivElement>(null)
+  const saveRotMenuRef = useRef<HTMLDivElement>(null)
   const [imageHasAlpha, setImageHasAlpha] = useState(false)
   const [alphaBackdrop, setAlphaBackdrop] = useState<AlphaBackdropMode>('checkerboard')
   const [eyedropperActive, setEyedropperActive] = useState(false)
   const [capturingVideoCover, setCapturingVideoCover] = useState(false)
+  const [savingVideoFrame, setSavingVideoFrame] = useState(false)
+  const [abLoop, setAbLoop] = useState<{ a: number | null; b: number | null; active: boolean }>({
+    a: null,
+    b: null,
+    active: false
+  })
   const [videoError, setVideoError] = useState(false)
   const [textData, setTextData] = useState<TextContentResult | null>(null)
   const [textLoading, setTextLoading] = useState(false)
@@ -693,7 +733,11 @@ export const InlinePreview: React.FC = () => {
   useEffect(() => {
     setZoomScale(1)
     setRotationDeg(0)
+    setFlipH(false)
+    setGrayscale(false)
+    setAbLoop({ a: null, b: null, active: false })
     setSaveRotMenuOpen(false)
+    setCopyMenuOpen(false)
     setVideoError(false)
     setTextData(null)
     setMdRenderMode('rendered')
@@ -810,6 +854,21 @@ export const InlinePreview: React.FC = () => {
   }, [asset, showToast])
 
   useEffect(() => {
+    if (!copyMenuOpen && !saveRotMenuOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (copyMenuOpen && copyMenuRef.current && target && !copyMenuRef.current.contains(target)) {
+        setCopyMenuOpen(false)
+      }
+      if (saveRotMenuOpen && saveRotMenuRef.current && target && !saveRotMenuRef.current.contains(target)) {
+        setSaveRotMenuOpen(false)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    return () => window.removeEventListener('pointerdown', onPointerDown)
+  }, [copyMenuOpen, saveRotMenuOpen])
+
+  useEffect(() => {
     if (!asset) return
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
@@ -825,6 +884,11 @@ export const InlinePreview: React.FC = () => {
       }
 
       if (e.key === 'Escape') {
+        if (copyMenuOpen || saveRotMenuOpen) {
+          setCopyMenuOpen(false)
+          setSaveRotMenuOpen(false)
+          return
+        }
         if (eyedropperActive) {
           setEyedropperActive(false)
           return
@@ -842,6 +906,38 @@ export const InlinePreview: React.FC = () => {
       } else if (asset.mediaType === 'image' && e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         setEyedropperActive((v) => !v)
+      } else if (asset.mediaType === 'image' && e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        setFlipH((v) => !v)
+      } else if (asset.mediaType === 'image' && e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        setGrayscale((v) => !v)
+      } else if (asset.mediaType === 'video' && e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const vid = videoElRef.current
+        if (!vid) return
+        e.preventDefault()
+        const t = vid.currentTime || 0
+        setAbLoop((cur) => ({
+          a: t,
+          b: cur.b != null && cur.b > t + 0.05 ? cur.b : null,
+          active: cur.b != null && cur.b > t + 0.05 ? cur.active : false
+        }))
+        showToast(`已设 A 点：${formatDuration(t)}`, 'info')
+      } else if (asset.mediaType === 'video' && e.key === ']' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const vid = videoElRef.current
+        if (!vid) return
+        e.preventDefault()
+        const t = vid.currentTime || 0
+        setAbLoop((cur) => {
+          const a = cur.a != null && cur.a < t - 0.05 ? cur.a : 0
+          if (t <= a + 0.05) return cur
+          return { a, b: t, active: true }
+        })
+        showToast(`已设 B 点：${formatDuration(t)}（已开启循环）`, 'success')
+      } else if (asset.mediaType === 'video' && e.key === '\\' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        setAbLoop({ a: null, b: null, active: false })
+        showToast('已清除 A–B 循环', 'info')
       } else if (asset.mediaType === 'image' && e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
         if (e.shiftKey) {
@@ -861,7 +957,41 @@ export const InlinePreview: React.FC = () => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [asset, eyedropperActive, goPrev, goNext, setPreviewAssetId, toggleFavorite, handleCopyPreviewAsset])
+  }, [asset, eyedropperActive, copyMenuOpen, saveRotMenuOpen, goPrev, goNext, setPreviewAssetId, toggleFavorite, handleCopyPreviewAsset, showToast])
+
+  const handleSaveVideoFrame = async () => {
+    const vid = videoElRef.current
+    if (!asset || !vid || savingVideoFrame) return
+    if (!vid.videoWidth || !vid.videoHeight) {
+      showToast('视频画面尚未加载完成，请稍后再试', 'error')
+      return
+    }
+    setSavingVideoFrame(true)
+    try {
+      const canvas = document.createElement('canvas')
+      canvas.width = vid.videoWidth
+      canvas.height = vid.videoHeight
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('canvas context unavailable')
+      ctx.drawImage(vid, 0, 0, canvas.width, canvas.height)
+      const dataUrl = canvas.toDataURL('image/png')
+      const res = await window.api.assets.saveVideoFrameAsImage(asset.id, dataUrl, vid.currentTime || 0)
+      if (!res.ok) {
+        showToast(res.error || '截帧保存失败', 'error')
+        return
+      }
+      if (res.createdAssetId != null) {
+        await refreshAssets()
+        showToast('已将当前帧保存为 PNG 图片并入库', 'success')
+      } else {
+        showToast('已将当前帧保存为 PNG 图片', 'success')
+      }
+    } catch {
+      showToast('截取当前帧失败', 'error')
+    } finally {
+      setSavingVideoFrame(false)
+    }
+  }
 
   const handleCaptureVideoCover = async () => {
     const vid = videoElRef.current
@@ -1014,6 +1144,8 @@ export const InlinePreview: React.FC = () => {
           fileUrl={fileUrl}
           wheelMode={previewWheelMode}
           alphaBackdrop={alphaBackdrop}
+          flipH={flipH}
+          grayscale={grayscale}
           eyedropperActive={eyedropperActive}
           onPickColor={async (hex, rgb) => {
             await window.api.system.copyPath(hex)
@@ -1066,9 +1198,109 @@ export const InlinePreview: React.FC = () => {
                     e.currentTarget.currentTime = Math.max(0, Math.min(dur, pending))
                   }
                 }}
+                onTimeUpdate={(e) => {
+                  if (abLoop.active && abLoop.a != null && abLoop.b != null && abLoop.b > abLoop.a + 0.05) {
+                    if (e.currentTarget.currentTime >= abLoop.b) {
+                      e.currentTarget.currentTime = abLoop.a
+                    }
+                  }
+                }}
                 onError={() => setVideoError(true)}
                 className="max-w-full flex-1 min-h-0 rounded-xl shadow-xl bg-black outline-none"
               />
+              {/* Compact Video A-B Loop & Clip Toolbar */}
+              <div
+                className="max-w-4xl w-full flex items-center justify-center gap-2 flex-wrap px-3 py-1.5 rounded-lg border shrink-0 text-xs"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const vid = videoElRef.current
+                      if (!vid) return
+                      const t = vid.currentTime || 0
+                      setAbLoop((cur) => ({
+                        a: t,
+                        b: cur.b != null && cur.b > t + 0.05 ? cur.b : null,
+                        active: cur.b != null && cur.b > t + 0.05 ? cur.active : false
+                      }))
+                    }}
+                    className="h-6 px-2 rounded border hover:bg-[var(--bg-hover)] cursor-pointer font-mono"
+                    style={{
+                      borderColor: abLoop.a != null ? 'var(--accent)' : 'var(--border-subtle)',
+                      color: abLoop.a != null ? 'var(--accent)' : 'var(--text-secondary)'
+                    }}
+                    title="将当前播放位置设为 A 点 (快捷键 [)"
+                  >
+                    {abLoop.a != null ? `A ${formatDuration(abLoop.a)}` : '设 A ['}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const vid = videoElRef.current
+                      if (!vid) return
+                      const t = vid.currentTime || 0
+                      setAbLoop((cur) => {
+                        const a = cur.a != null && cur.a < t - 0.05 ? cur.a : 0
+                        if (t <= a + 0.05) {
+                          showToast('B 点需要大于 A 点', 'info')
+                          return cur
+                        }
+                        return { a, b: t, active: true }
+                      })
+                    }}
+                    className="h-6 px-2 rounded border hover:bg-[var(--bg-hover)] cursor-pointer font-mono"
+                    style={{
+                      borderColor: abLoop.b != null ? 'var(--accent)' : 'var(--border-subtle)',
+                      color: abLoop.b != null ? 'var(--accent)' : 'var(--text-secondary)'
+                    }}
+                    title="将当前播放位置设为 B 点并开启区间循环 (快捷键 ])"
+                  >
+                    {abLoop.b != null ? `B ${formatDuration(abLoop.b)}` : '设 B ]'}
+                  </button>
+                  {abLoop.a != null && abLoop.b != null && (
+                    <button
+                      type="button"
+                      onClick={() => setAbLoop((cur) => ({ ...cur, active: !cur.active }))}
+                      className="h-6 px-2 rounded border flex items-center gap-1 cursor-pointer"
+                      style={{
+                        backgroundColor: abLoop.active ? 'var(--bg-active)' : 'transparent',
+                        borderColor: abLoop.active ? 'var(--accent)' : 'var(--border-subtle)',
+                        color: abLoop.active ? 'var(--accent)' : 'var(--text-secondary)'
+                      }}
+                      title={abLoop.active ? '暂停 A–B 循环' : '恢复 A–B 循环'}
+                    >
+                      <Repeat className="w-3 h-3" />
+                      <span>{abLoop.active ? '循环中' : '已暂停'}</span>
+                    </button>
+                  )}
+                  {(abLoop.a != null || abLoop.b != null) && (
+                    <button
+                      type="button"
+                      onClick={() => setAbLoop({ a: null, b: null, active: false })}
+                      className="h-6 px-2 rounded border hover:bg-[var(--bg-hover)] cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                      title="清除 A–B 循环 (快捷键 \)"
+                    >
+                      清除
+                    </button>
+                  )}
+                </div>
+
+                <div className="w-px h-4" style={{ backgroundColor: 'var(--border-subtle)' }} />
+
+                <button
+                  type="button"
+                  onClick={() => openVideoClip(asset.id, abLoop.a ?? undefined, abLoop.b ?? undefined)}
+                  className="h-6 px-2.5 rounded border flex items-center gap-1 hover:bg-[var(--bg-hover)] cursor-pointer font-medium"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+                  title="将当前选区导出为 MP4 片段或 GIF 动图"
+                >
+                  <Scissors className="w-3 h-3" />
+                  <span>裁切 / 转 GIF</span>
+                </button>
+              </div>
               {videoMarkers.length > 0 && (
                 <div
                   className="max-w-4xl w-full flex items-center gap-1.5 flex-wrap justify-center px-3 py-1.5 rounded-lg border shrink-0"
@@ -1351,7 +1583,7 @@ export const InlinePreview: React.FC = () => {
       className="flex-1 min-w-0 h-full flex flex-col overflow-hidden"
       style={{ backgroundColor: 'var(--bg-canvas)' }}
     >
-      {/* Integrated Inline Preview Command Bar */}
+      {/* Integrated Inline Preview Command Bar (Clean & Uncluttered) */}
       <div
         className="min-h-[48px] px-3.5 py-1.5 border-b flex items-center justify-between gap-3 shrink-0"
         style={{
@@ -1359,12 +1591,12 @@ export const InlinePreview: React.FC = () => {
           borderColor: 'var(--border-subtle)'
         }}
       >
-        {/* Left: Back to Grid + Prev/Next + Filename */}
-        <div className="flex items-center gap-2 min-w-0">
+        {/* Left: Back + Counter + Generous Truncated Filename */}
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => setPreviewAssetId(null)}
-            className="h-8 px-3 rounded-md border flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 transition-colors"
+            className="h-8 px-2.5 rounded-md border flex items-center gap-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 transition-colors"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-subtle)',
@@ -1372,8 +1604,8 @@ export const InlinePreview: React.FC = () => {
             }}
             title="返回资源列表 (Esc)"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>返回列表</span>
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>返回</span>
           </button>
 
           <div
@@ -1384,7 +1616,7 @@ export const InlinePreview: React.FC = () => {
               type="button"
               disabled={!hasPrev}
               onClick={goPrev}
-              className="h-8 w-8 flex items-center justify-center hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
+              className="h-8 w-7 flex items-center justify-center hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
               title="上一个 (←)"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -1399,7 +1631,7 @@ export const InlinePreview: React.FC = () => {
               type="button"
               disabled={!hasNext}
               onClick={goNext}
-              className="h-8 w-8 flex items-center justify-center hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
+              className="h-8 w-7 flex items-center justify-center hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
               title="下一个 (→)"
             >
               <ChevronRight className="w-4 h-4" />
@@ -1407,7 +1639,7 @@ export const InlinePreview: React.FC = () => {
           </div>
 
           <span
-            className="text-sm font-medium truncate ml-1"
+            className="text-sm font-medium truncate min-w-0 flex-1 ml-0.5"
             style={{ color: 'var(--text-primary)' }}
             title={asset.fileName}
           >
@@ -1415,220 +1647,181 @@ export const InlinePreview: React.FC = () => {
           </span>
         </div>
 
-        {/* Right: Media-specific Controls & System Actions */}
+        {/* Right: Compact High-Frequency Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
           {asset.mediaType === 'image' && (
             <>
+              <div ref={copyMenuRef} className="relative flex items-center rounded-md border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPreviewAsset()}
+                  className="h-8 px-2.5 flex items-center gap-1.5 text-xs hover:bg-[var(--bg-hover)] cursor-pointer transition-colors rounded-l-md"
+                  style={{ color: 'var(--text-secondary)' }}
+                  title="复制图片画面到剪贴板 (快捷键 Ctrl+C)"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">复制</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCopyMenuOpen((v) => !v)}
+                  className="h-8 w-6 border-l flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer transition-colors rounded-r-md"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                  title="更多复制方式"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+                {copyMenuOpen && (
+                  <div
+                    className="absolute right-0 top-full mt-1.5 w-48 rounded-lg border shadow-xl py-1 z-40 text-xs"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-strong)'
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCopyMenuOpen(false)
+                        void handleCopyPreviewAsset()
+                      }}
+                      className="w-full px-3 h-8 flex items-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <Copy className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      <span>复制原图画面 (Ctrl+C)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setCopyMenuOpen(false)
+                        if (asset.status === 'missing') {
+                          showToast('原文件已离线，无法复制轻量图', 'error')
+                          return
+                        }
+                        const res = await window.api.system.copyFilesToClipboard([asset.filePath], 'light_image')
+                        showToast(
+                          res.ok
+                            ? `已复制轻量图${res.width && res.height ? ` (${res.width}×${res.height})` : ''}`
+                            : res.error || '复制轻量图失败',
+                          res.ok ? 'success' : 'error'
+                        )
+                      }}
+                      className="w-full px-3 h-8 flex items-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <ImageDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                      <span>复制轻量图（聊天）</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setCopyMenuOpen(false)
+                        if (asset.status === 'missing') {
+                          showToast('原文件已离线，无法复制文件', 'error')
+                          return
+                        }
+                        const res = await window.api.system.copyFilesToClipboard([asset.filePath], 'file')
+                        showToast(
+                          res.ok ? '已复制原文件到剪贴板' : res.error || '复制文件失败',
+                          res.ok ? 'success' : 'error'
+                        )
+                      }}
+                      className="w-full px-3 h-8 flex items-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <File className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      <span>复制原文件</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {!isArchiveExt(asset.ext) && !isHdriExt(asset.ext) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await window.api.pinRef.open(asset.id)
+                    if (!res.ok) {
+                      showToast(res.error || '打开参考浮窗失败', 'error')
+                    } else {
+                      refreshMetadata().catch(() => undefined)
+                    }
+                  }}
+                  className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)'
+                  }}
+                  title="以独立置顶参考浮窗打开"
+                >
+                  <Pin className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                  <span className="hidden 2xl:inline">浮窗</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {asset.mediaType === 'video' && !videoError && (
+            <>
               <button
                 type="button"
-                onClick={() => void handleCopyPreviewAsset()}
+                onClick={async () => {
+                  const res = await window.api.pinRef.open(asset.id)
+                  if (!res.ok) {
+                    showToast(res.error || '打开参考浮窗失败', 'error')
+                  } else {
+                    refreshMetadata().catch(() => undefined)
+                  }
+                }}
                 className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-secondary)'
                 }}
-                title="复制图片画面到剪贴板 (快捷键 Ctrl+C)"
+                title="以独立置顶参考浮窗打开"
               >
-                <Copy className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">复制画面</span>
+                <Pin className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                <span className="hidden 2xl:inline">浮窗</span>
               </button>
-
               <button
                 type="button"
-                onClick={() => setEyedropperActive((v) => !v)}
-                className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                disabled={savingVideoFrame}
+                onClick={() => void handleSaveVideoFrame()}
+                className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
                 style={{
-                  backgroundColor: eyedropperActive ? 'var(--bg-active)' : 'var(--bg-surface)',
-                  borderColor: eyedropperActive ? 'var(--accent)' : 'var(--border-subtle)',
-                  color: eyedropperActive ? 'var(--accent)' : 'var(--text-secondary)'
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)'
                 }}
-                title="吸管取色 (快捷键 I)"
+                title="截取当前画面原尺寸保存为 PNG 图片并入库"
               >
-                <Pipette className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">{eyedropperActive ? '取色中' : '取色'}</span>
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{savingVideoFrame ? '截帧中...' : '截帧入库'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={capturingVideoCover}
+                onClick={handleCaptureVideoCover}
+                className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)'
+                }}
+                title="截取当前播放画面作为视频封面缩略图"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{capturingVideoCover ? '保存中...' : '设为封面'}</span>
               </button>
             </>
           )}
 
-          {asset.mediaType === 'video' && !videoError && (
-            <button
-              type="button"
-              disabled={capturingVideoCover}
-              onClick={handleCaptureVideoCover}
-              className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-secondary)'
-              }}
-              title="截取当前播放画面作为视频封面缩略图"
-            >
-              <Camera className="w-3.5 h-3.5" />
-              <span>{capturingVideoCover ? '保存中...' : '设为封面'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => toggleFavorite([asset.id])}
-            className="h-8 w-8 rounded-md border flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-            style={{
-              backgroundColor: asset.isFavorite ? 'rgba(244, 63, 94, 0.14)' : 'var(--bg-surface)',
-              borderColor: asset.isFavorite ? 'rgba(244, 63, 94, 0.45)' : 'var(--border-subtle)',
-              color: asset.isFavorite ? '#f43f5e' : 'var(--text-muted)'
-            }}
-            title={asset.isFavorite ? '取消收藏 (F)' : '收藏 (F)'}
-          >
-            <Heart className={`w-3.5 h-3.5 ${asset.isFavorite ? 'fill-rose-500' : ''}`} />
-          </button>
-
-          {asset.mediaType === 'image' && (
-            <div
-              className="flex items-center gap-0.5 px-1 h-8 rounded-md border mr-1"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-            >
-              <button
-                type="button"
-                onClick={() => imageControlRef.current?.zoomStep(-1)}
-                className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="缩小 (-)"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => imageControlRef.current?.resetFit()}
-                className="h-7 px-2 rounded text-xs font-mono tabular-nums hover:bg-[var(--bg-hover)] cursor-pointer"
-                style={{ color: isFitScale ? 'var(--accent)' : 'var(--text-primary)' }}
-                title="适应窗口 (0 或双击图片)"
-              >
-                {isFitScale ? '适应' : `${Math.round(zoomScale * 100)}%`}
-              </button>
-              <button
-                type="button"
-                onClick={() => imageControlRef.current?.zoomStep(1)}
-                className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="放大 (+)"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => imageControlRef.current?.resetFit()}
-                className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="适应窗口 (0)"
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-              </button>
-              <div className="w-px h-4 mx-0.5" style={{ backgroundColor: 'var(--border-subtle)' }} />
-              <button
-                type="button"
-                onClick={() => {
-                  imageControlRef.current?.rotateCcw()
-                  setRotationDeg((d) => (d + 270) % 360)
-                }}
-                className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="逆时针旋转 90° (Shift+R)"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  imageControlRef.current?.rotateCw()
-                  setRotationDeg((d) => (d + 90) % 360)
-                }}
-                className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="顺时针旋转 90° (R)"
-              >
-                <RotateCw className="w-3.5 h-3.5" />
-              </button>
-              {rotationDeg !== 0 && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    disabled={savingRotation}
-                    onClick={() => setSaveRotMenuOpen((v) => !v)}
-                    className="h-7 px-2 rounded text-xs font-medium text-white flex items-center gap-1 cursor-pointer ml-0.5 disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--accent-solid)' }}
-                    title="将当前旋转真正保存到磁盘文件"
-                  >
-                    <Save className="w-3 h-3" />
-                    <span>{savingRotation ? '保存中' : '保存旋转'}</span>
-                  </button>
-                  {saveRotMenuOpen && (
-                    <div
-                      className="absolute right-0 top-full mt-1.5 w-36 rounded-lg border shadow-xl py-1 z-40 text-xs"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-strong)'
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveRotation('save_as')}
-                        className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        另存为副本
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveRotation('overwrite')}
-                        className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
-                        style={{ color: 'var(--warning)' }}
-                      >
-                        覆盖原文件
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => openImageCrop(asset.id)}
-                className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="快速裁剪图片"
-              >
-                <Crop className="w-3.5 h-3.5" />
-              </button>
-              {imageHasAlpha && (
-                <>
-                  <div className="w-px h-4 mx-0.5" style={{ backgroundColor: 'var(--border-subtle)' }} />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAlphaBackdrop((m) =>
-                        m === 'checkerboard' ? 'dark' : m === 'dark' ? 'light' : 'checkerboard'
-                      )
-                    }
-                    className="h-7 px-2 rounded text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
-                    style={{ color: 'var(--accent)' }}
-                    title="检测到透明背景：点击切换底色（棋盘格 / 深色 / 浅色）"
-                  >
-                    <span
-                      className={`w-3.5 h-3.5 rounded-[3px] shrink-0 ${
-                        alphaBackdrop === 'checkerboard'
-                          ? 'alpha-checkerboard'
-                          : alphaBackdrop === 'dark'
-                            ? 'alpha-backdrop-dark'
-                            : 'alpha-backdrop-light'
-                      }`}
-                      style={{ backgroundSize: '8px 8px', boxShadow: '0 0 0 1px var(--border-strong)' }}
-                    />
-                    <span>
-                      {alphaBackdrop === 'checkerboard' ? '棋盘底' : alphaBackdrop === 'dark' ? '深色底' : '浅色底'}
-                    </span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-
           {asset.mediaType === 'text' && isMarkdownExt(asset.ext) && (
             <div
-              className="flex items-center p-0.5 rounded-md border mr-1"
+              className="flex items-center p-0.5 rounded-md border"
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
             >
               <button
@@ -1675,29 +1868,41 @@ export const InlinePreview: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => toggleFavorite([asset.id])}
+            className="h-8 w-8 rounded-md border flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            style={{
+              backgroundColor: asset.isFavorite ? 'rgba(244, 63, 94, 0.14)' : 'var(--bg-surface)',
+              borderColor: asset.isFavorite ? 'rgba(244, 63, 94, 0.45)' : 'var(--border-subtle)',
+              color: asset.isFavorite ? '#f43f5e' : 'var(--text-muted)'
+            }}
+            title={asset.isFavorite ? '取消收藏 (F)' : '收藏 (F)'}
+          >
+            <Heart className={`w-3.5 h-3.5 ${asset.isFavorite ? 'fill-rose-500' : ''}`} />
+          </button>
+
+          <button
+            type="button"
             onClick={() => window.api.system.revealInExplorer(asset.filePath)}
-            className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="h-8 w-8 rounded-md border flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             title="在资源管理器中定位"
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">定位</span>
           </button>
 
           <button
             type="button"
             onClick={() => window.api.system.openExternal(asset.filePath)}
-            className="h-8 px-2.5 rounded-md border text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="h-8 w-8 rounded-md border flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             title="用默认软件打开"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">系统打开</span>
           </button>
         </div>
       </div>
 
-      {/* Inline Media Stage with Edge Auto-Fade Prev/Next Floating Controls */}
+      {/* Inline Media Stage with Edge Auto-Fade Prev/Next & Bottom Floating Image Pill */}
       <div
         ref={stageContainerRef}
         onMouseMove={handleStageMouseMove}
@@ -1705,6 +1910,194 @@ export const InlinePreview: React.FC = () => {
         className="flex-1 min-h-0 relative overflow-hidden"
       >
         {renderInlineContent()}
+
+        {/* Floating Frosted-Glass Image Tools Pill (Centered at Bottom) */}
+        {asset.mediaType === 'image' && !isHdriExt(asset.ext) && !isArchiveExt(asset.ext) && (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-xl border shadow-2xl backdrop-blur-md"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
+              borderColor: 'var(--border-strong)'
+            }}
+          >
+            {/* Zoom */}
+            <button
+              type="button"
+              onClick={() => imageControlRef.current?.zoomStep(-1)}
+              className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="缩小 (-)"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => imageControlRef.current?.resetFit()}
+              className="h-7 min-w-[44px] px-2 rounded-lg text-xs font-mono tabular-nums hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{ color: isFitScale ? 'var(--accent)' : 'var(--text-primary)' }}
+              title="适应窗口 (0 或双击图片)"
+            >
+              {isFitScale ? '适应' : `${Math.round(zoomScale * 100)}%`}
+            </button>
+            <button
+              type="button"
+              onClick={() => imageControlRef.current?.zoomStep(1)}
+              className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="放大 (+)"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+
+            <div className="w-px h-4 mx-1" style={{ backgroundColor: 'var(--border-subtle)' }} />
+
+            {/* Transform & Inspection */}
+            <button
+              type="button"
+              onClick={() => {
+                imageControlRef.current?.rotateCcw()
+                setRotationDeg((d) => (d + 270) % 360)
+              }}
+              className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="逆时针旋转 90° (Shift+R)"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                imageControlRef.current?.rotateCw()
+                setRotationDeg((d) => (d + 90) % 360)
+              }}
+              className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="顺时针旋转 90° (R)"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setFlipH((v) => !v)}
+              className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: flipH ? 'var(--bg-active)' : undefined,
+                color: flipH ? 'var(--accent)' : undefined
+              }}
+              title="水平镜像翻转 (H)"
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setGrayscale((v) => !v)}
+              className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: grayscale ? 'var(--bg-active)' : undefined,
+                color: grayscale ? 'var(--accent)' : undefined
+              }}
+              title="黑白灰度视图 (G)"
+            >
+              <Contrast className="w-3.5 h-3.5" />
+            </button>
+            {rotationDeg !== 0 && (
+              <div ref={saveRotMenuRef} className="relative">
+                <button
+                  type="button"
+                  disabled={savingRotation}
+                  onClick={() => setSaveRotMenuOpen((v) => !v)}
+                  className="h-7 px-2 rounded-lg text-xs font-medium text-white flex items-center gap-1 cursor-pointer mx-0.5 disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--accent-solid)' }}
+                  title="将当前旋转真正保存到磁盘文件"
+                >
+                  <Save className="w-3 h-3" />
+                  <span>{savingRotation ? '保存中' : '保存'}</span>
+                </button>
+                {saveRotMenuOpen && (
+                  <div
+                    className="absolute right-0 bottom-full mb-2 w-36 rounded-lg border shadow-xl py-1 z-40 text-xs"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-strong)'
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveRotation('save_as')}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      另存为副本
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveRotation('overwrite')}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                      style={{ color: 'var(--warning)' }}
+                    >
+                      覆盖原文件
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="w-px h-4 mx-1" style={{ backgroundColor: 'var(--border-subtle)' }} />
+
+            {/* Tools */}
+            <button
+              type="button"
+              onClick={() => setEyedropperActive((v) => !v)}
+              className="h-7 px-2 rounded-lg text-xs flex items-center gap-1 hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: eyedropperActive ? 'var(--bg-active)' : undefined,
+                color: eyedropperActive ? 'var(--accent)' : 'var(--text-secondary)'
+              }}
+              title="吸管取色 (快捷键 I)"
+            >
+              <Pipette className="w-3.5 h-3.5" />
+              {eyedropperActive && <span>取色中</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => openImageCrop(asset.id)}
+              className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="快速裁剪图片"
+            >
+              <Crop className="w-3.5 h-3.5" />
+            </button>
+            {imageHasAlpha && (
+              <>
+                <div className="w-px h-4 mx-1" style={{ backgroundColor: 'var(--border-subtle)' }} />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAlphaBackdrop((m) =>
+                      m === 'checkerboard' ? 'dark' : m === 'dark' ? 'light' : 'checkerboard'
+                    )
+                  }
+                  className="h-7 px-2 rounded-lg text-xs flex items-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                  style={{ color: 'var(--accent)' }}
+                  title="检测到透明背景：点击切换底色（棋盘格 / 深色 / 浅色）"
+                >
+                  <span
+                    className={`w-3.5 h-3.5 rounded-[3px] shrink-0 ${
+                      alphaBackdrop === 'checkerboard'
+                        ? 'alpha-checkerboard'
+                        : alphaBackdrop === 'dark'
+                          ? 'alpha-backdrop-dark'
+                          : 'alpha-backdrop-light'
+                    }`}
+                    style={{ backgroundSize: '8px 8px', boxShadow: '0 0 0 1px var(--border-strong)' }}
+                  />
+                  <span>
+                    {alphaBackdrop === 'checkerboard' ? '棋盘' : alphaBackdrop === 'dark' ? '深色' : '浅色'}
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Edge Hover Sensor Strips (ensures edge detection works even over PDF iframes) */}
         {showEdgeNav && hasPrev && (

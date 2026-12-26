@@ -135,8 +135,17 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
 
     const [hoverPlayingVideo, setHoverPlayingVideo] = useState(false)
     const [imgError, setImgError] = useState(false)
+    const hoverVideoRef = useRef<HTMLVideoElement | null>(null)
     const videoProgressBarRef = useRef<HTMLDivElement | null>(null)
+    const scrubLineRef = useRef<HTMLDivElement | null>(null)
+    const scrubTimeRef = useRef<HTMLSpanElement | null>(null)
+    const scrubOverlayRef = useRef<HTMLDivElement | null>(null)
     const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const idlePlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const enterClientXRef = useRef<number | null>(null)
+    const scrubActiveRef = useRef(false)
+    const isSeekingRef = useRef(false)
+    const pendingSeekRef = useRef<number | null>(null)
 
     useEffect(() => {
       setImgError(false)
@@ -145,21 +154,118 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
     useEffect(() => {
       return () => {
         if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+        if (idlePlayTimerRef.current) clearTimeout(idlePlayTimerRef.current)
+        const v = hoverVideoRef.current
+        if (v) {
+          try {
+            v.pause()
+            v.removeAttribute('src')
+            v.load()
+          } catch {
+            // ignore
+          }
+          hoverVideoRef.current = null
+        }
       }
     }, [])
 
-    const handleVideoMouseEnter = () => {
+    const handleVideoMouseEnter = (e: React.MouseEvent<HTMLDivElement>) => {
       if (!videoHoverPreview || asset.mediaType !== 'video' || isMissing) return
+      enterClientXRef.current = e.clientX
+      scrubActiveRef.current = false
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
       hoverTimerRef.current = setTimeout(() => {
         setHoverPlayingVideo(true)
-      }, 320)
+      }, 280)
+    }
+
+    const requestVideoSeek = (target: number) => {
+      const v = hoverVideoRef.current
+      if (!v) return
+      if (isSeekingRef.current) {
+        pendingSeekRef.current = target
+        return
+      }
+      isSeekingRef.current = true
+      pendingSeekRef.current = null
+      try {
+        v.currentTime = target
+      } catch {
+        isSeekingRef.current = false
+      }
+    }
+
+    const handleVideoMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!videoHoverPreview || asset.mediaType !== 'video' || isMissing) return
+      if (!hoverPlayingVideo) return
+      const v = hoverVideoRef.current
+      if (!v) return
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (asset.duration ?? 0)
+      if (!dur || dur <= 0) return
+
+      if (!scrubActiveRef.current) {
+        if (enterClientXRef.current == null) {
+          enterClientXRef.current = e.clientX
+          return
+        }
+        if (Math.abs(e.clientX - enterClientXRef.current) <= 6) return
+        scrubActiveRef.current = true
+      }
+
+      const rect = e.currentTarget.getBoundingClientRect()
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)))
+      const target = ratio * dur
+      const pct = `${(ratio * 100).toFixed(2)}%`
+
+      if (!v.paused) {
+        try {
+          v.pause()
+        } catch {
+          // ignore
+        }
+      }
+      if (videoProgressBarRef.current) videoProgressBarRef.current.style.width = pct
+      if (scrubLineRef.current) scrubLineRef.current.style.left = pct
+      if (scrubTimeRef.current) scrubTimeRef.current.textContent = formatDuration(target)
+      if (scrubOverlayRef.current) scrubOverlayRef.current.style.opacity = '1'
+
+      requestVideoSeek(target)
+
+      if (idlePlayTimerRef.current) clearTimeout(idlePlayTimerRef.current)
+      idlePlayTimerRef.current = setTimeout(() => {
+        idlePlayTimerRef.current = null
+        scrubActiveRef.current = false
+        if (scrubOverlayRef.current) scrubOverlayRef.current.style.opacity = '0'
+        const vid = hoverVideoRef.current
+        if (vid && vid.isConnected) {
+          vid.play().catch(() => undefined)
+        }
+      }, 420)
     }
 
     const handleVideoMouseLeave = () => {
       if (hoverTimerRef.current) {
         clearTimeout(hoverTimerRef.current)
         hoverTimerRef.current = null
+      }
+      if (idlePlayTimerRef.current) {
+        clearTimeout(idlePlayTimerRef.current)
+        idlePlayTimerRef.current = null
+      }
+      enterClientXRef.current = null
+      scrubActiveRef.current = false
+      isSeekingRef.current = false
+      pendingSeekRef.current = null
+      const v = hoverVideoRef.current
+      if (v) {
+        try {
+          v.pause()
+          v.removeAttribute('src')
+          v.load()
+        } catch {
+          // ignore
+        }
+        hoverVideoRef.current = null
       }
       if (hoverPlayingVideo) {
         setHoverPlayingVideo(false)
@@ -394,18 +500,29 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
         return (
           <div
             onMouseEnter={handleVideoMouseEnter}
+            onMouseMove={handleVideoMouseMove}
             onMouseLeave={handleVideoMouseLeave}
             className="w-full h-full relative flex items-center justify-center bg-[#101010]"
           >
             {hoverPlayingVideo ? (
               <>
                 <video
+                  ref={hoverVideoRef}
                   src={fileUrl}
                   autoPlay
                   muted
                   loop
                   playsInline
+                  onSeeked={() => {
+                    isSeekingRef.current = false
+                    if (pendingSeekRef.current != null) {
+                      const next = pendingSeekRef.current
+                      pendingSeekRef.current = null
+                      requestVideoSeek(next)
+                    }
+                  }}
                   onTimeUpdate={(e) => {
+                    if (scrubActiveRef.current) return
                     const v = e.currentTarget
                     if (videoProgressBarRef.current && v.duration && Number.isFinite(v.duration) && v.duration > 0) {
                       videoProgressBarRef.current.style.width = `${Math.min(100, (v.currentTime / v.duration) * 100)}%`
@@ -414,6 +531,24 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
                   onError={() => setHoverPlayingVideo(false)}
                   className={`w-full h-full ${imgFitClass}`}
                 />
+                {/* Zero-rerender scrub hairline & time bubble */}
+                <div
+                  ref={scrubOverlayRef}
+                  className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+                  style={{ opacity: 0 }}
+                >
+                  <div
+                    ref={scrubLineRef}
+                    className="absolute top-0 bottom-0 w-[1.5px] bg-white/90 shadow"
+                    style={{ left: '0%' }}
+                  />
+                  <span
+                    ref={scrubTimeRef}
+                    className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/80 text-white text-[11px] font-mono tabular-nums"
+                  >
+                    00:00
+                  </span>
+                </div>
                 <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-black/50 pointer-events-none">
                   <div
                     ref={videoProgressBarRef}

@@ -1040,6 +1040,7 @@ interface AssetRow {
   text_snippet: string | null
   status: AssetStatus
   indexed_at: number
+  last_viewed_at?: number | null
   is_favorite?: number | null
   dominant_colors?: string | null
   group_ids_csv?: string | null
@@ -1093,6 +1094,7 @@ function mapAssetRow(row: AssetRow): Asset {
     textSnippet: row.text_snippet,
     status: row.status,
     indexedAt: Number(row.indexed_at),
+    lastViewedAt: row.last_viewed_at != null ? Number(row.last_viewed_at) : null,
     isFavorite: Boolean(row.is_favorite),
     dominantColors,
     groupIds
@@ -1189,6 +1191,8 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
     where.push(`a.indexed_at >= ?`)
     params.push(sevenDaysAgo)
+  } else if (filter.smartView === 'recent_viewed') {
+    where.push(`a.last_viewed_at IS NOT NULL`)
   }
 
   if (filter.mediaTypes && filter.mediaTypes.length > 0) {
@@ -1300,6 +1304,8 @@ export function queryAssets(filter: AssetQueryFilter): AssetQueryResult {
     orderSql = `ORDER BY a.modified_at ${dir}, a.id ${dir}`
   } else if (filter.sortField === 'indexed_at') {
     orderSql = `ORDER BY a.indexed_at ${dir}, a.id ${dir}`
+  } else if (filter.sortField === 'last_viewed_at') {
+    orderSql = `ORDER BY COALESCE(a.last_viewed_at, 0) ${dir}, a.id ${dir}`
   } else if (filter.sortField === 'file_size') {
     orderSql = `ORDER BY a.file_size ${dir}, a.id ${dir}`
   } else if (filter.sortField === 'name') {
@@ -1437,6 +1443,7 @@ export function getLibraryStats(): LibraryStats {
          COALESCE(SUM(CASE WHEN status = 'missing'${otherWhere} THEN 1 ELSE 0 END), 0) AS missing_count,
          COALESCE(SUM(CASE WHEN status = 'hidden'${otherWhere} THEN 1 ELSE 0 END), 0) AS hidden_count,
          COALESCE(SUM(CASE WHEN status = 'active' AND indexed_at >= ?${otherWhere} THEN 1 ELSE 0 END), 0) AS recent_count,
+         COALESCE(SUM(CASE WHEN status = 'active' AND last_viewed_at IS NOT NULL${otherWhere} THEN 1 ELSE 0 END), 0) AS recent_viewed_count,
          COALESCE(SUM(CASE WHEN status = 'active' AND media_type = 'other' THEN 1 ELSE 0 END), 0) AS active_other_count
        FROM assets`
     )
@@ -1446,6 +1453,7 @@ export function getLibraryStats(): LibraryStats {
     missing_count: number
     hidden_count: number
     recent_count: number
+    recent_viewed_count: number
     active_other_count: number
   }
 
@@ -1454,6 +1462,7 @@ export function getLibraryStats(): LibraryStats {
   const missingCount = Number(summary.missing_count ?? 0)
   const hiddenCount = Number(summary.hidden_count ?? 0)
   const recentCount = Number(summary.recent_count ?? 0)
+  const recentViewedCount = Number(summary.recent_viewed_count ?? 0)
   const maskedOtherCount = includeOther ? 0 : Number(summary.active_other_count ?? 0)
 
   const ungroupedCount = Number(
@@ -1538,6 +1547,7 @@ export function getLibraryStats(): LibraryStats {
     favoriteCount,
     ungroupedCount,
     recentCount,
+    recentViewedCount,
     missingCount,
     hiddenCount,
     maskedOtherCount,
@@ -1626,6 +1636,29 @@ export function setAssetsFavorite(ids: number[], isFavorite: boolean): void {
     db.exec('ROLLBACK')
     throw err
   }
+}
+
+export function markAssetsViewed(ids: number[]): void {
+  if (ids.length === 0) return
+  const db = getDb()
+  const now = Date.now()
+  const stmt = db.prepare('UPDATE assets SET last_viewed_at = ? WHERE id = ?')
+  db.exec('BEGIN')
+  try {
+    for (const id of ids) {
+      if (Number.isFinite(id) && id > 0) stmt.run(now, id)
+    }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
+export function clearRecentlyViewed(): number {
+  const db = getDb()
+  const res = db.prepare('UPDATE assets SET last_viewed_at = NULL WHERE last_viewed_at IS NOT NULL').run()
+  return Number(res.changes)
 }
 
 export function updateAssetDominantColors(id: number, colors: string[]): void {

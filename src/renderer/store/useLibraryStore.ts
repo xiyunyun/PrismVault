@@ -111,6 +111,7 @@ const EMPTY_STATS: LibraryStats = {
   favoriteCount: 0,
   ungroupedCount: 0,
   recentCount: 0,
+  recentViewedCount: 0,
   missingCount: 0,
   hiddenCount: 0,
   maskedOtherCount: 0,
@@ -174,6 +175,8 @@ interface LibraryState {
   renameAssetIds: number[]
   cropAssetId: number | null
   collageAssetIds: number[]
+  exportGroupNode: GroupNode | null
+  videoClipModal: { assetId: number; initialStart?: number; initialEnd?: number } | null
   duplicatesOpen: boolean
   internalDragAssetIds: number[]
   settingsOpen: boolean
@@ -256,6 +259,10 @@ interface LibraryState {
   closeImageCrop: () => void
   openCollage: (ids: number[]) => void
   closeCollage: () => void
+  openGroupExport: (node: GroupNode) => void
+  closeGroupExport: () => void
+  openVideoClip: (assetId: number, initialStart?: number, initialEnd?: number) => void
+  closeVideoClip: () => void
   openDuplicates: () => void
   closeDuplicates: () => void
   setInternalDragAssetIds: (ids: number[]) => void
@@ -387,6 +394,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   renameAssetIds: [],
   cropAssetId: null,
   collageAssetIds: [],
+  exportGroupNode: null,
+  videoClipModal: null,
   duplicatesOpen: false,
   internalDragAssetIds: [],
   settingsOpen: false,
@@ -567,15 +576,27 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   setSmartView: (smartView) => {
-    set({
+    set((state) => ({
       smartView,
+      sortField:
+        smartView === 'recent_viewed'
+          ? 'last_viewed_at'
+          : state.sortField === 'last_viewed_at'
+            ? 'modified_at'
+            : state.sortField,
+      sortOrder:
+        smartView === 'recent_viewed'
+          ? 'desc'
+          : state.sortField === 'last_viewed_at'
+            ? 'desc'
+            : state.sortOrder,
       groupId: null,
       groupIds: [],
       rootId: null,
       rootIds: [],
       previewAssetId: null,
       compareAssetIds: []
-    })
+    }))
     get().refreshAssets()
   },
 
@@ -960,12 +981,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       playingAudioId: previewAssetId != null ? null : state.playingAudioId,
       selectedIds: previewAssetId != null ? [previewAssetId] : state.selectedIds
     }))
+    if (previewAssetId != null) {
+      window.api.assets
+        .markViewed([previewAssetId])
+        .then(() => get().refreshMetadata())
+        .catch(() => undefined)
+    }
   },
 
   openCompare: (ids) => {
     const unique = Array.from(new Set(ids)).slice(0, 16)
     if (unique.length < 2) return
     set({ compareAssetIds: unique, previewAssetId: null, playingAudioId: null })
+    window.api.assets
+      .markViewed(unique)
+      .then(() => get().refreshMetadata())
+      .catch(() => undefined)
   },
 
   reorderCompareAssets: (orderedIds) => {
@@ -991,6 +1022,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   openCollage: (ids) => set({ collageAssetIds: Array.from(new Set(ids)).slice(0, 16) }),
   closeCollage: () => set({ collageAssetIds: [] }),
+
+  openGroupExport: (node) => set({ exportGroupNode: node }),
+  closeGroupExport: () => set({ exportGroupNode: null }),
+
+  openVideoClip: (assetId, initialStart, initialEnd) =>
+    set({ videoClipModal: { assetId, initialStart, initialEnd } }),
+  closeVideoClip: () => set({ videoClipModal: null }),
 
   openDuplicates: () => set({ duplicatesOpen: true }),
   closeDuplicates: () => set({ duplicatesOpen: false }),

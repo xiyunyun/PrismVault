@@ -34,6 +34,7 @@ const SORT_OPTIONS: Array<{ value: SortField; label: string }> = [
   { value: 'modified_at', label: '修改时间' },
   { value: 'created_at', label: '创建时间' },
   { value: 'indexed_at', label: '导入时间' },
+  { value: 'last_viewed_at', label: '查看时间' },
   { value: 'name', label: '名称' },
   { value: 'file_size', label: '文件大小' }
 ]
@@ -45,6 +46,7 @@ const SMART_VIEW_TITLES = {
   favorites: '我的收藏',
   ungrouped: '未分类',
   recent: '最近添加',
+  recent_viewed: '最近查看',
   missing: '离线 / 失效',
   hidden: '已隐藏'
 }

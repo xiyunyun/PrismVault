@@ -43,7 +43,13 @@ const api: XiyunApi = {
     cropImage: (opts) => ipcRenderer.invoke('assets:cropImage', opts),
     saveCollageImage: (req) => ipcRenderer.invoke('assets:saveCollageImage', req),
     batchRename: (items) => ipcRenderer.invoke('assets:batchRename', items),
-    pickConvertOutputDir: () => ipcRenderer.invoke('assets:pickConvertOutputDir')
+    pickConvertOutputDir: () => ipcRenderer.invoke('assets:pickConvertOutputDir'),
+    markViewed: (ids) => ipcRenderer.invoke('assets:markViewed', ids),
+    clearRecentlyViewed: () => ipcRenderer.invoke('assets:clearRecentlyViewed'),
+    saveVideoFrameAsImage: (assetId, pngDataUrl, timeSec) =>
+      ipcRenderer.invoke('assets:saveVideoFrameAsImage', assetId, pngDataUrl, timeSec),
+    exportVideoClip: (opts) => ipcRenderer.invoke('assets:exportVideoClip', opts),
+    pickVideoExportPath: (opts) => ipcRenderer.invoke('assets:pickVideoExportPath', opts)
   },
   groups: {
     listTree: () => ipcRenderer.invoke('groups:listTree'),
@@ -57,7 +63,9 @@ const api: XiyunApi = {
     pickPhysicalBaseDir: () => ipcRenderer.invoke('groups:pickPhysicalBaseDir'),
     convertToPhysical: (opts) => ipcRenderer.invoke('groups:convertToPhysical', opts),
     getPreviewThumbs: (groupIds, limitPerGroup) =>
-      ipcRenderer.invoke('groups:getPreviewThumbs', groupIds, limitPerGroup)
+      ipcRenderer.invoke('groups:getPreviewThumbs', groupIds, limitPerGroup),
+    pickExportTarget: (opts) => ipcRenderer.invoke('groups:pickExportTarget', opts),
+    exportAssets: (opts) => ipcRenderer.invoke('groups:exportAssets', opts)
   },
   settings: {
     getAll: () => ipcRenderer.invoke('settings:getAll'),
@@ -117,6 +125,14 @@ const api: XiyunApi = {
     getStatus: () => ipcRenderer.invoke('webClipper:getStatus'),
     restart: () => ipcRenderer.invoke('webClipper:restart'),
     openExtensionFolder: () => ipcRenderer.invoke('webClipper:openExtensionFolder')
+  },
+  pinRef: {
+    open: (assetId) => ipcRenderer.invoke('pinRef:open', assetId),
+    setOpacity: (opacity) => ipcRenderer.invoke('pinRef:setOpacity', opacity),
+    setAlwaysOnTop: (flag) => ipcRenderer.invoke('pinRef:setAlwaysOnTop', flag),
+    beginDrag: () => ipcRenderer.send('pinRef:beginDrag'),
+    updateDrag: () => ipcRenderer.send('pinRef:updateDrag'),
+    endDrag: () => ipcRenderer.send('pinRef:endDrag')
   },
   events: {
     onScanProgress: (cb) => {
@@ -179,6 +195,11 @@ const api: XiyunApi = {
       const listener = (_e: Electron.IpcRendererEvent, progress: Parameters<typeof cb>[0]) => cb(progress)
       ipcRenderer.on('event:trash-progress', listener)
       return () => ipcRenderer.removeListener('event:trash-progress', listener)
+    },
+    onGroupExportProgress: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, progress: Parameters<typeof cb>[0]) => cb(progress)
+      ipcRenderer.on('event:group-export-progress', listener)
+      return () => ipcRenderer.removeListener('event:group-export-progress', listener)
     }
   }
 }

@@ -19,14 +19,17 @@ import {
   Film,
   FolderOpen,
   Heart,
+  ImageDown,
   Info,
   Layers,
   LayoutGrid,
   Music,
   Palette,
+  Pin,
   Plus,
   RefreshCw,
   Scaling,
+  Scissors,
   Sparkles,
   StickyNote,
   Tag,
@@ -49,8 +52,10 @@ import {
   formatDateTime,
   formatDuration,
   formatFileSize,
+  isArchiveExt,
   isCadExt,
   isFontExt,
+  isHdriExt,
   MEDIA_TYPE_LABELS,
   needsTranscodedImagePreview
 } from '@shared/mediaTypes'
@@ -73,10 +78,12 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
     openImageCrop,
     openCollage,
     openBatchRename,
+    openVideoClip,
     toggleFavorite,
     setColorHex,
     updateAssetNoteLocal,
     patchAssetMeta,
+    refreshMetadata,
     refreshAll,
     showToast,
     confirm
@@ -93,10 +100,12 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
       openImageCrop: s.openImageCrop,
       openCollage: s.openCollage,
       openBatchRename: s.openBatchRename,
+      openVideoClip: s.openVideoClip,
       toggleFavorite: s.toggleFavorite,
       setColorHex: s.setColorHex,
       updateAssetNoteLocal: s.updateAssetNoteLocal,
       patchAssetMeta: s.patchAssetMeta,
+      refreshMetadata: s.refreshMetadata,
       refreshAll: s.refreshAll,
       showToast: s.showToast,
       confirm: s.confirm
@@ -332,6 +341,14 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
             <div className="flex justify-between items-center">
               <span>旋转 / 吸管取色</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">R / Shift+R / I</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>镜像翻转 / 灰度</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">H / G</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>视频 A–B 循环</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">[ / ] / \</kbd>
             </div>
             <div className="flex justify-between items-center">
               <span>移至回收站</span>
@@ -943,6 +960,55 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
 
         {asset.mediaType === 'image' && (
           <>
+            <div className="grid grid-cols-2 gap-1.5">
+              {!isArchiveExt(asset.ext) && !isHdriExt(asset.ext) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await window.api.pinRef.open(asset.id)
+                    if (!res.ok) {
+                      showToast(res.error || '打开参考浮窗失败', 'error')
+                    } else {
+                      refreshMetadata().catch(() => undefined)
+                    }
+                  }}
+                  className="h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--accent)'
+                  }}
+                  title="以独立置顶参考浮窗打开（方便画画/创作对照）"
+                >
+                  <Pin className="w-3.5 h-3.5" />
+                  <span>置顶浮窗</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await window.api.system.copyFilesToClipboard([asset.filePath], 'light_image')
+                  showToast(
+                    res.ok
+                      ? `已复制轻量图${res.width && res.height ? ` (${res.width}×${res.height})` : ''}`
+                      : res.error || '复制轻量图失败',
+                    res.ok ? 'success' : 'error'
+                  )
+                }}
+                className={`h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer ${
+                  isArchiveExt(asset.ext) || isHdriExt(asset.ext) ? 'col-span-2' : ''
+                }`}
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+                title="自动压缩并复制位图（适合直接粘贴进微信 / QQ）"
+              >
+                <ImageDown className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                <span>轻量复制</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => openImageCrop(asset.id)}
@@ -986,6 +1052,46 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
               <span>修改图片尺寸...</span>
             </button>
           </>
+        )}
+
+        {asset.mediaType === 'video' && (
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await window.api.pinRef.open(asset.id)
+                if (!res.ok) {
+                  showToast(res.error || '打开参考浮窗失败', 'error')
+                } else {
+                  refreshMetadata().catch(() => undefined)
+                }
+              }}
+              className="h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--accent)'
+              }}
+              title="以独立置顶参考浮窗打开（方便边看动作边创作）"
+            >
+              <Pin className="w-3.5 h-3.5" />
+              <span>置顶浮窗</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openVideoClip(asset.id)}
+              className="h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--accent)'
+              }}
+              title="截取选区为 MP4 片段或 GIF 动图"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>裁切 / 转 GIF</span>
+            </button>
+          </div>
         )}
 
         {asset.status === 'hidden' && (

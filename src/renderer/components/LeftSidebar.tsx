@@ -24,11 +24,13 @@ import {
   FolderTree,
   HardDrive,
   Heart,
+  History,
   Image as ImageIcon,
   Inbox,
   Info,
   Layers,
   Music,
+  Package,
   Plus,
   RefreshCw,
   Search,
@@ -197,6 +199,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({ width }) =>
     updateState,
     openSettings,
     openDuplicates,
+    openGroupExport,
     requestRemoveSource,
     showStructuredGroupNoticeIfNeeded,
     promptGroupDragDrop,
@@ -238,6 +241,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({ width }) =>
       updateState: s.updateState,
       openSettings: s.openSettings,
       openDuplicates: s.openDuplicates,
+      openGroupExport: s.openGroupExport,
       requestRemoveSource: s.requestRemoveSource,
       showStructuredGroupNoticeIfNeeded: s.showStructuredGroupNoticeIfNeeded,
       promptGroupDragDrop: s.promptGroupDragDrop,
@@ -1140,6 +1144,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({ width }) =>
             { id: 'favorites' as const, label: '我的收藏', icon: Heart, count: stats.favoriteCount, fav: true },
             { id: 'ungrouped' as const, label: '未分类', icon: Inbox, count: stats.ungroupedCount },
             { id: 'recent' as const, label: '最近添加', icon: Clock, count: stats.recentCount },
+            { id: 'recent_viewed' as const, label: '最近查看', icon: History, count: stats.recentViewedCount },
             { id: 'missing' as const, label: '离线 / 失效', icon: AlertTriangle, count: stats.missingCount, warn: true },
             { id: 'hidden' as const, label: '已隐藏', icon: EyeOff, count: stats.hiddenCount }
           ].map((item) => {
@@ -1968,6 +1973,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({ width }) =>
                     <span>转换为本地实体文件夹</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupContextMenu(null)
+                    openGroupExport(node)
+                  }}
+                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <Package className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                  <span>打包 / 导出分组素材...</span>
+                </button>
 
                 {hasChildren && (
                   <button

@@ -285,9 +285,13 @@ export function initDatabase(): DatabaseSync {
     if (!colNames.has('dominant_colors')) {
       db.exec(`ALTER TABLE assets ADD COLUMN dominant_colors TEXT;`)
     }
+    if (!colNames.has('last_viewed_at')) {
+      db.exec(`ALTER TABLE assets ADD COLUMN last_viewed_at INTEGER;`)
+    }
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_assets_status_favorite ON assets(status, is_favorite, modified_at DESC);
       CREATE INDEX IF NOT EXISTS idx_assets_status_ext ON assets(status, ext);
+      CREATE INDEX IF NOT EXISTS idx_assets_status_last_viewed ON assets(status, last_viewed_at DESC, id DESC);
     `)
   } catch (err) {
     console.warn('[DB] v0.5.0 column migration warning:', err)

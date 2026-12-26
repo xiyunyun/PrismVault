@@ -16,9 +16,12 @@ import {
   FolderPlus,
   Heart,
   Image as ImageIcon,
+  ImageDown,
+  Pin,
   Plus,
   RefreshCw,
   Scaling,
+  Scissors,
   Search,
   SearchX,
   Tag,
@@ -30,7 +33,7 @@ import { AssetCard } from './AssetCard'
 import { AppLogo } from './AppLogo'
 import { SubfolderGridSection } from './SubfolderGridSection'
 import { flattenGroupTree, getFileMediaUrl, GROUP_COLORS } from '../utils/mediaUrl'
-import { isPdfExt } from '@shared/mediaTypes'
+import { isArchiveExt, isHdriExt, isPdfExt } from '@shared/mediaTypes'
 import type { Asset, GridAspectRatio, GroupNode } from '@shared/types'
 
 const GAP = 16
@@ -142,6 +145,8 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
     openImageConvert,
     openImageResize,
     openBatchRename,
+    openVideoClip,
+    refreshMetadata,
     internalDragAssetIds,
     setInternalDragAssetIds,
     promptGroupDragDrop,
@@ -199,6 +204,8 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
       openImageConvert: s.openImageConvert,
       openImageResize: s.openImageResize,
       openBatchRename: s.openBatchRename,
+      openVideoClip: s.openVideoClip,
+      refreshMetadata: s.refreshMetadata,
       internalDragAssetIds: s.internalDragAssetIds,
       setInternalDragAssetIds: s.setInternalDragAssetIds,
       promptGroupDragDrop: s.promptGroupDragDrop,
@@ -1172,14 +1179,18 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
               ? '没有离线 / 失效的素材'
               : smartView === 'hidden'
                 ? '没有已隐藏的素材'
-                : '当前筛选条件下没有找到素材'}
+                : smartView === 'recent_viewed'
+                  ? '暂无最近查看记录'
+                  : '当前筛选条件下没有找到素材'}
           </div>
           <p className="text-sm mb-5" style={{ color: 'var(--text-muted)' }}>
             {smartView === 'missing'
               ? '所有已添加的本地素材都正常可用。'
               : smartView === 'hidden'
                 ? '右键选择「从素材库隐藏」的素材会暂存在这里，随时可以恢复显示。'
-                : '试试切换素材类型、更换分组，或清空搜索关键词。'}
+                : smartView === 'recent_viewed'
+                  ? '双击预览、对比或置顶浮窗打开过的素材，会自动出现在这里方便快速找回。'
+                  : '试试切换素材类型、更换分组，或清空搜索关键词。'}
           </p>
           <button
             type="button"
@@ -1196,6 +1207,44 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
         </div>
       ) : (
         <>
+          {smartView === 'recent_viewed' && (
+            <div
+              className="sticky top-0 z-30 px-4 py-2.5 border-b flex items-center justify-between text-xs shadow-sm"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                borderLeft: '3px solid var(--accent)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              <span>按最近查看时间排列（双击预览、对比或置顶浮窗打开的素材会自动记录）。</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await confirm({
+                    title: '清空最近查看记录',
+                    message: '确定清空所有素材的「最近查看」记录吗？',
+                    detail: '仅清空查看历史时间，不会删除素材或影响分组与备注。',
+                    confirmText: '确认清空',
+                    variant: 'warning'
+                  })
+                  if (!ok) return
+                  const cleared = await window.api.assets.clearRecentlyViewed()
+                  showToast(`已清空 ${cleared} 条查看记录`)
+                  await refreshAll()
+                }}
+                className="h-8 px-3 rounded-md border text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer shrink-0 ml-3"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                清空查看记录
+              </button>
+            </div>
+          )}
+
           {smartView === 'missing' && (
             <div
               className="sticky top-0 z-30 px-4 py-2.5 border-b flex items-center justify-between text-xs shadow-sm"
@@ -1451,23 +1500,102 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
               </button>
 
               {contextMenu.asset.mediaType === 'image' && contextTargetAssets.length === 1 && (
-                <button
-                  type="button"
-                  onMouseEnter={scheduleCloseGroupMenu}
-                  onClick={async () => {
-                    const p = contextMenu.asset.filePath
-                    setContextMenu(null)
-                    const res = await window.api.system.copyFilesToClipboard([p], 'image')
-                    showToast(
-                      res.ok ? '已复制图片画面到剪贴板' : res.error || '复制图片失败',
-                      res.ok ? 'success' : 'error'
-                    )
-                  }}
-                  className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-                >
-                  <ImageIcon className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                  <span>复制图片画面</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onMouseEnter={scheduleCloseGroupMenu}
+                    onClick={async () => {
+                      const p = contextMenu.asset.filePath
+                      setContextMenu(null)
+                      const res = await window.api.system.copyFilesToClipboard([p], 'image')
+                      showToast(
+                        res.ok ? '已复制图片画面到剪贴板' : res.error || '复制图片失败',
+                        res.ok ? 'success' : 'error'
+                      )
+                    }}
+                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  >
+                    <ImageIcon className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                    <span>复制图片画面</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onMouseEnter={scheduleCloseGroupMenu}
+                    onClick={async () => {
+                      const p = contextMenu.asset.filePath
+                      setContextMenu(null)
+                      const res = await window.api.system.copyFilesToClipboard([p], 'light_image')
+                      showToast(
+                        res.ok
+                          ? `已复制轻量图${res.width && res.height ? ` (${res.width}×${res.height})` : ''}，可直接粘贴聊天`
+                          : res.error || '复制轻量图失败',
+                        res.ok ? 'success' : 'error'
+                      )
+                    }}
+                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  >
+                    <ImageDown className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                    <span>复制轻量图（适合聊天）</span>
+                  </button>
+
+                  {!isArchiveExt(contextMenu.asset.ext) && !isHdriExt(contextMenu.asset.ext) && (
+                    <button
+                      type="button"
+                      onMouseEnter={scheduleCloseGroupMenu}
+                      onClick={async () => {
+                        const targetId = contextMenu.asset.id
+                        setContextMenu(null)
+                        const res = await window.api.pinRef.open(targetId)
+                        if (!res.ok) {
+                          showToast(res.error || '打开参考浮窗失败', 'error')
+                        } else {
+                          refreshMetadata().catch(() => undefined)
+                        }
+                      }}
+                      className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                    >
+                      <Pin className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      <span>置顶浮窗打开</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {contextMenu.asset.mediaType === 'video' && contextTargetAssets.length === 1 && (
+                <>
+                  <button
+                    type="button"
+                    onMouseEnter={scheduleCloseGroupMenu}
+                    onClick={async () => {
+                      const targetId = contextMenu.asset.id
+                      setContextMenu(null)
+                      const res = await window.api.pinRef.open(targetId)
+                      if (!res.ok) {
+                        showToast(res.error || '打开参考浮窗失败', 'error')
+                      } else {
+                        refreshMetadata().catch(() => undefined)
+                      }
+                    }}
+                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  >
+                    <Pin className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span>置顶浮窗打开</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseEnter={scheduleCloseGroupMenu}
+                    onClick={() => {
+                      const targetId = contextMenu.asset.id
+                      setContextMenu(null)
+                      openVideoClip(targetId)
+                    }}
+                    className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  >
+                    <Scissors className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span>裁切片段 / 转 GIF...</span>
+                  </button>
+                </>
               )}
 
               <button

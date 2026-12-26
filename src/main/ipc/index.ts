@@ -2,7 +2,7 @@ import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import { spawn } from 'child_process'
-import { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell } from 'electron'
 import sharp from 'sharp'
 import {
   ensureThumbSubdirs,
@@ -19,6 +19,7 @@ import {
 import {
   batchAppendNote,
   batchClearNotes,
+  clearRecentlyViewed,
   convertSourceRootToGroups,
   createSourceRoot,
   DEFAULT_SETTINGS,
@@ -28,6 +29,7 @@ import {
   findOverlappingSourceRoot,
   getAllSettings,
   getAssetById,
+  getAssetByPath,
   getAssetsBriefByIds,
   getAssetFilePathsByRootId,
   getAssetsMissingThumbs,
@@ -40,6 +42,7 @@ import {
   getSourceRootById,
   listGroupTree,
   listSourceRoots,
+  markAssetsViewed,
   mergeAssetExtraMeta,
   mergeDuplicateMetadata,
   queryAssets,
@@ -62,10 +65,13 @@ import { watcherManager } from '../indexer/watcher'
 import { resolveFfmpeg } from '../indexer/ffmpeg'
 import { parseCadForPreview } from '../indexer/cad'
 import { renderPsdToPngBuffer } from '../indexer/psd'
-import { decodeTextBuffer, isCadExt, isHdriExt, isHeicExt, isPdfLikeExt, isPsdExt, isRawImageExt, stripThumbVersion } from '@shared/mediaTypes'
+import { decodeTextBuffer, isCadExt, isHdriExt, isHeicExt, isPdfLikeExt, isPsdExt, isRawImageExt, isTgaExt, stripThumbVersion } from '@shared/mediaTypes'
 import { buildAiSearchSnippet, extractAiGenerationMeta, readRawAiWorkflowText } from '../indexer/aiMeta'
 import { extractExifMeta } from '../indexer/rawExif'
 import { listArchiveEntries, readOfficeDocument } from '../indexer/zipArchive'
+import { decodeHdrToRgba, decodeTgaToRgba } from '../indexer/textureDecoder'
+import { exportGroupAssets, sanitizeExportSegment } from '../indexer/groupExporter'
+import { exportVideoClip, saveVideoFrameAsImage } from '../indexer/videoTools'
 import {
   commitClipboardImport,
   getClipboardStats,
@@ -95,6 +101,7 @@ import {
   getQuickSearchShortcutStatus,
   hideQuickSearchWindow,
   openAssetInMainWindow,
+  openPinRefWindow,
   resolveEffectiveBackdropStyle,
   showAndFocusMainWindow,
   syncAutoLaunch,
@@ -113,11 +120,13 @@ import type {
   AssetStatus,
   BatchRenameItem,
   CacheStats,
+  GroupExportOptions,
   ImageConvertOptions,
   ImageCropOptions,
   ImageResizeOptions,
   ImageRotateSaveOptions,
   CollageSaveRequest,
+  VideoClipExportOptions,
   MoveThumbCacheResult,
   TextContentResult
 } from '@shared/types'
@@ -789,6 +798,52 @@ export function registerIpcHandlers(): void {
     return res
   })
 
+  ipcMain.handle('assets:markViewed', (_e, ids: number[]) => {
+    markAssetsViewed(Array.isArray(ids) ? ids : [])
+  })
+
+  ipcMain.handle('assets:clearRecentlyViewed', () => {
+    const cleared = clearRecentlyViewed()
+    if (cleared > 0) {
+      broadcast('event:assets-changed')
+    }
+    return cleared
+  })
+
+  ipcMain.handle(
+    'assets:saveVideoFrameAsImage',
+    async (_e, assetId: number, pngDataUrl: string, timeSec: number) => {
+      const res = await saveVideoFrameAsImage(assetId, pngDataUrl, timeSec)
+      if (res.ok && res.createdAssetId != null) {
+        broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
+      }
+      return res
+    }
+  )
+
+  ipcMain.handle('assets:exportVideoClip', async (_e, opts: VideoClipExportOptions) => {
+    const res = await exportVideoClip(opts)
+    if (res.ok && res.createdAssetId != null) {
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
+    }
+    return res
+  })
+
+  ipcMain.handle(
+    'assets:pickVideoExportPath',
+    async (_e, opts: { defaultName: string; format: 'mp4' | 'gif' }) => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      const ext = opts.format === 'gif' ? 'gif' : 'mp4'
+      const result = await dialog.showSaveDialog(win, {
+        title: ext === 'gif' ? '选择 GIF 动图保存位置' : '选择 MP4 片段保存位置',
+        defaultPath: sanitizeExportSegment(opts.defaultName || `clip.${ext}`),
+        filters: [{ name: ext === 'gif' ? 'GIF 动图' : 'MP4 视频', extensions: [ext] }]
+      })
+      if (result.canceled || !result.filePath) return null
+      return path.resolve(result.filePath)
+    }
+  )
+
   ipcMain.handle('assets:setFavorite', (_e, ids: number[], isFavorite: boolean) => {
     setAssetsFavorite(ids, isFavorite)
     broadcast('event:assets-changed')
@@ -1105,6 +1160,91 @@ export function registerIpcHandlers(): void {
     }
   )
 
+  ipcMain.handle(
+    'groups:pickExportTarget',
+    async (_e, opts: { groupName: string; format: 'zip' | 'folder' }) => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      const safeName = sanitizeExportSegment(opts.groupName || 'PrismVault分组')
+      if (opts.format === 'folder') {
+        const result = await dialog.showOpenDialog(win, {
+          title: '选择分组导出的目标文件夹',
+          properties: ['openDirectory', 'createDirectory']
+        })
+        if (result.canceled || result.filePaths.length === 0) return null
+        return path.resolve(result.filePaths[0])
+      }
+      const dateStr = new Date().toISOString().slice(0, 10)
+      const result = await dialog.showSaveDialog(win, {
+        title: '选择 ZIP 压缩包保存位置',
+        defaultPath: `${safeName}-${dateStr}.zip`,
+        filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }]
+      })
+      if (result.canceled || !result.filePath) return null
+      return path.resolve(result.filePath)
+    }
+  )
+
+  ipcMain.handle('groups:exportAssets', async (_e, opts: GroupExportOptions) => {
+    return exportGroupAssets(opts, (progress) => {
+      broadcast('event:group-export-progress', progress)
+    })
+  })
+
+  // ===================== Floating Reference Window (PinRef) =====================
+  const pinRefDragState = new WeakMap<
+    BrowserWindow,
+    { cursorX: number; cursorY: number; winX: number; winY: number; width: number; height: number }
+  >()
+
+  ipcMain.handle('pinRef:open', (_e, assetId: number) => openPinRefWindow(assetId))
+
+  ipcMain.handle('pinRef:setOpacity', (e, opacity: number) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win || win.isDestroyed()) return
+    const clamped = Math.max(0.2, Math.min(1, Number.isFinite(opacity) ? opacity : 1))
+    win.setOpacity(clamped)
+  })
+
+  ipcMain.handle('pinRef:setAlwaysOnTop', (e, flag: boolean) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win || win.isDestroyed()) return false
+    const on = Boolean(flag)
+    win.setAlwaysOnTop(on, 'floating')
+    return on
+  })
+
+  ipcMain.on('pinRef:beginDrag', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win || win.isDestroyed()) return
+    const cursor = screen.getCursorScreenPoint()
+    const bounds = win.getBounds()
+    pinRefDragState.set(win, {
+      cursorX: cursor.x,
+      cursorY: cursor.y,
+      winX: bounds.x,
+      winY: bounds.y,
+      width: bounds.width,
+      height: bounds.height
+    })
+  })
+
+  ipcMain.on('pinRef:updateDrag', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win || win.isDestroyed()) return
+    const state = pinRefDragState.get(win)
+    if (!state) return
+    const cursor = screen.getCursorScreenPoint()
+    const nextX = Math.round(state.winX + (cursor.x - state.cursorX))
+    const nextY = Math.round(state.winY + (cursor.y - state.cursorY))
+    win.setBounds({ x: nextX, y: nextY, width: state.width, height: state.height }, false)
+  })
+
+  ipcMain.on('pinRef:endDrag', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win) return
+    pinRefDragState.delete(win)
+  })
+
   // ===================== Settings & Maintenance =====================
   ipcMain.handle('settings:getAll', () => {
     const current = getAllSettings()
@@ -1339,10 +1479,95 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'system:copyFilesToClipboard',
-    async (_e, filePaths: string[], mode: 'file' | 'image' = 'file'): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      _e,
+      filePaths: string[],
+      mode: 'file' | 'image' | 'light_image' = 'file'
+    ): Promise<{ ok: boolean; error?: string; width?: number; height?: number }> => {
       const existing = filePaths.filter((p) => p && fs.existsSync(p))
       if (existing.length === 0) {
         return { ok: false, error: '文件不存在或已离线' }
+      }
+
+      if (mode === 'light_image' && existing.length === 1) {
+        const singlePath = existing[0]
+        const ext = path.extname(singlePath).toLowerCase()
+        try {
+          let pipeline: sharp.Sharp | null = null
+          if (isPsdExt(ext)) {
+            const psdPng = await renderPsdToPngBuffer(singlePath, 1600)
+            if (psdPng) pipeline = sharp(psdPng)
+          } else if (isTgaExt(ext) || ext === '.hdr') {
+            const buf = await fsp.readFile(singlePath)
+            const decoded = isTgaExt(ext) ? decodeTgaToRgba(buf) : decodeHdrToRgba(buf)
+            if (decoded) {
+              pipeline = sharp(decoded.data, {
+                raw: { width: decoded.width, height: decoded.height, channels: 4 }
+              })
+            }
+          } else if (ext === '.svg') {
+            pipeline = sharp(singlePath, { failOn: 'none', density: 180 })
+          } else {
+            pipeline = sharp(singlePath, { failOn: 'none', pages: 1 })
+          }
+
+          if (pipeline) {
+            const meta = await pipeline.metadata().catch(() => null)
+            const hasAlpha = Boolean(meta?.hasAlpha)
+            const resized = pipeline
+              .rotate()
+              .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+            const outBuf = hasAlpha
+              ? await resized.png({ compressionLevel: 7 }).toBuffer()
+              : await resized.jpeg({ quality: 86, mozjpeg: true }).toBuffer()
+            const img = nativeImage.createFromBuffer(outBuf)
+            if (!img.isEmpty()) {
+              const sz = img.getSize()
+              clipboard.writeImage(img)
+              return { ok: true, width: sz.width, height: sz.height }
+            }
+          }
+        } catch {
+          // fall through to thumbnail / nativeImage fallback
+        }
+
+        // Fallback for RAW/HEIC/exotic codecs: try generated thumbnail or nativeImage
+        try {
+          const asset = getAssetByPath(singlePath)
+          const cleanThumb = stripThumbVersion(asset?.thumbPath)
+          if (cleanThumb) {
+            const thumbFull = resolveSafeThumbPath(cleanThumb)
+            if (thumbFull && fs.existsSync(thumbFull)) {
+              const pngBuf = await sharp(thumbFull)
+                .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+                .png()
+                .toBuffer()
+              const img = nativeImage.createFromBuffer(pngBuf)
+              if (!img.isEmpty()) {
+                const sz = img.getSize()
+                clipboard.writeImage(img)
+                return { ok: true, width: sz.width, height: sz.height }
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+
+        const nativeImg = nativeImage.createFromPath(singlePath)
+        if (!nativeImg.isEmpty()) {
+          const sz = nativeImg.getSize()
+          const finalImg =
+            sz.width > 1600 || sz.height > 1600
+              ? nativeImg.resize(
+                  sz.width >= sz.height ? { width: 1600, quality: 'good' } : { height: 1600, quality: 'good' }
+                )
+              : nativeImg
+          const outSz = finalImg.getSize()
+          clipboard.writeImage(finalImg)
+          return { ok: true, width: outSz.width, height: outSz.height }
+        }
+        return { ok: false, error: '无法生成适合聊天的轻量图像' }
       }
 
       if (mode === 'image' && existing.length === 1) {

@@ -16,7 +16,7 @@ import {
   Tray
 } from 'electron'
 import { closeDatabase, initDatabase, isShuttingDown, setShuttingDown } from './db'
-import { getAllSettings, invalidateSettingsCache } from './db/repositories'
+import { getAllSettings, getAssetById, invalidateSettingsCache, markAssetsViewed } from './db/repositories'
 import { MEDIA_SCHEME, registerMediaProtocol } from './protocol'
 import { registerIpcHandlers } from './ipc'
 import { watcherManager } from './indexer/watcher'
@@ -29,6 +29,7 @@ import type { BackdropStyle } from '@shared/types'
 
 let mainWindowRef: BrowserWindow | null = null
 let quickSearchWindowRef: BrowserWindow | null = null
+const pinRefWindows = new Set<BrowserWindow>()
 let appTray: Tray | null = null
 let isQuitting = false
 let hasShownTrayBalloon = false
@@ -40,7 +41,7 @@ let deferredStartupTimer: ReturnType<typeof setTimeout> | null = null
 const micaReapplyTimers = new WeakMap<BrowserWindow, ReturnType<typeof setTimeout>>()
 
 function reapplyWin11Mica(win: BrowserWindow, opts?: { immediate?: boolean; delayMs?: number }): void {
-  if (!isWin11MicaSupported() || win.isDestroyed() || win === quickSearchWindowRef) return
+  if (!isWin11MicaSupported() || win.isDestroyed() || win === quickSearchWindowRef || pinRefWindows.has(win)) return
   if (typeof win.setBackgroundMaterial !== 'function') return
 
   const applyOnce = () => {
@@ -129,11 +130,12 @@ export function syncWindowAppearance(theme: 'dark' | 'light', backdropStyle: Bac
 
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue
-    // Exclude the transparent frameless Spotlight overlay from main-window Mica mutations
+    // Exclude transparent Spotlight overlay and floating reference windows from main-window Mica mutations
     if (win === quickSearchWindowRef) {
       win.webContents.send('event:quicksearch-opened')
       continue
     }
+    if (pinRefWindows.has(win)) continue
     if (micaCapable) {
       // Keep DWM Mica initialized cleanly and re-assert after a short settle pass so
       // theme / backdrop toggles never drop DWM composition to a black surface.
@@ -322,6 +324,101 @@ export function hideQuickSearchWindow(): void {
   if (quickSearchWindowRef && !quickSearchWindowRef.isDestroyed() && quickSearchWindowRef.isVisible()) {
     quickSearchWindowRef.hide()
   }
+}
+
+export function openPinRefWindow(assetId: number): { ok: boolean; error?: string } {
+  const asset = getAssetById(assetId)
+  if (!asset || (asset.mediaType !== 'image' && asset.mediaType !== 'video')) {
+    return { ok: false, error: '仅支持将图片或视频以置顶参考浮窗打开' }
+  }
+  if (!fs.existsSync(asset.filePath)) {
+    return { ok: false, error: '原文件不存在或已离线' }
+  }
+
+  try {
+    markAssetsViewed([assetId])
+  } catch {
+    // non-fatal
+  }
+
+  const cursor = screen.getCursorScreenPoint()
+  const display = screen.getDisplayNearestPoint(cursor)
+  const { x, y, width: areaW, height: areaH } = display.workArea
+
+  const maxW = 560
+  const maxH = 560
+  const minW = 260
+  const minH = 220
+
+  let winW = asset.mediaType === 'video' ? 540 : 460
+  let winH = asset.mediaType === 'video' ? 320 : 420
+  if (asset.width && asset.height && asset.width > 0 && asset.height > 0) {
+    const ratio = asset.width / asset.height
+    if (ratio >= 1) {
+      winW = Math.min(maxW, Math.max(minW, Math.round(maxH * Math.min(ratio, 2.2))))
+      winH = Math.max(minH, Math.round(winW / ratio))
+      if (winH > maxH) {
+        winH = maxH
+        winW = Math.max(minW, Math.round(winH * ratio))
+      }
+    } else {
+      winH = Math.min(maxH, Math.max(minH, Math.round(maxW / Math.max(ratio, 0.45))))
+      winW = Math.max(minW, Math.round(winH * ratio))
+      if (winW > maxW) {
+        winW = maxW
+        winH = Math.max(minH, Math.round(winW / ratio))
+      }
+    }
+  }
+
+  const cascade = (pinRefWindows.size % 6) * 28
+  const targetX = Math.max(x, Math.min(x + areaW - winW, Math.round(x + (areaW - winW) * 0.5 + cascade - 56)))
+  const targetY = Math.max(y, Math.min(y + areaH - winH, Math.round(y + (areaH - winH) * 0.45 + cascade - 56)))
+
+  const win = new BrowserWindow({
+    x: targetX,
+    y: targetY,
+    width: winW,
+    height: winH,
+    minWidth: 200,
+    minHeight: 160,
+    frame: false,
+    transparent: false,
+    backgroundColor: '#111318',
+    resizable: true,
+    minimizable: false,
+    maximizable: false,
+    alwaysOnTop: true,
+    autoHideMenuBar: true,
+    hasShadow: true,
+    title: `${asset.fileName} — 参考浮窗`,
+    icon: resolveAppIconPath(),
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+
+  hardenWebContents(win)
+  win.setAlwaysOnTop(true, 'floating')
+  pinRefWindows.add(win)
+
+  win.on('closed', () => {
+    pinRefWindows.delete(win)
+  })
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    const sep = process.env.ELECTRON_RENDERER_URL.includes('?') ? '&' : '?'
+    win.loadURL(`${process.env.ELECTRON_RENDERER_URL}${sep}mode=pinref&assetId=${assetId}`)
+  } else {
+    win.loadFile(path.join(__dirname, '../renderer/index.html'), {
+      query: { mode: 'pinref', assetId: String(assetId) }
+    })
+  }
+
+  return { ok: true }
 }
 
 export function openAssetInMainWindow(assetId: number): void {
@@ -679,6 +776,12 @@ if (gotSingleInstanceLock && !isQuitRunningArg) {
       quickSearchWindowRef.destroy()
       quickSearchWindowRef = null
     }
+    for (const refWin of Array.from(pinRefWindows)) {
+      if (!refWin.isDestroyed()) {
+        refWin.destroy()
+      }
+    }
+    pinRefWindows.clear()
     thumbnailQueue.clear()
     destroyAppTray()
     watcherManager.stopAll()

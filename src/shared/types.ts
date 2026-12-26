@@ -1,8 +1,8 @@
 import type { MediaType } from './mediaTypes'
 
 export type AssetStatus = 'active' | 'missing' | 'hidden'
-export type SmartView = 'all' | 'favorites' | 'ungrouped' | 'recent' | 'missing' | 'hidden'
-export type SortField = 'name' | 'created_at' | 'modified_at' | 'indexed_at' | 'file_size'
+export type SmartView = 'all' | 'favorites' | 'ungrouped' | 'recent' | 'recent_viewed' | 'missing' | 'hidden'
+export type SortField = 'name' | 'created_at' | 'modified_at' | 'indexed_at' | 'last_viewed_at' | 'file_size'
 export type SortOrder = 'asc' | 'desc'
 export type ViewMode = 'waterfall' | 'grid'
 export type GridAspectRatio = '4:3' | '1:1' | '16:9'
@@ -249,6 +249,7 @@ export interface Asset {
   textSnippet: string | null
   status: AssetStatus
   indexedAt: number
+  lastViewedAt?: number | null
   isFavorite: boolean
   dominantColors: string[]
   groupIds: number[]
@@ -310,6 +311,7 @@ export interface LibraryStats {
   favoriteCount: number
   ungroupedCount: number
   recentCount: number
+  recentViewedCount: number
   missingCount: number
   hiddenCount: number
   maskedOtherCount: number
@@ -674,6 +676,59 @@ export interface BatchRenameResult {
   failed: Array<{ assetId: number; fileName: string; error: string }>
 }
 
+export interface GroupExportOptions {
+  groupId: number
+  format: 'zip' | 'folder'
+  targetPath: string
+  includeSubgroups: boolean
+  preserveTree: boolean
+  includeNotes: boolean
+}
+
+export interface GroupExportProgress {
+  running: boolean
+  processed: number
+  total: number
+  currentFile?: string
+}
+
+export interface GroupExportResult {
+  ok: boolean
+  exported: number
+  skippedMissing: number
+  failed: number
+  outputPath: string
+  error?: string
+}
+
+export interface VideoFrameCaptureResult {
+  ok: boolean
+  filePath?: string
+  createdAssetId?: number
+  error?: string
+}
+
+export interface VideoClipExportOptions {
+  assetId: number
+  format: 'mp4' | 'gif'
+  startSec: number
+  endSec: number
+  outputMode: 'same_dir' | 'custom_path'
+  customPath?: string
+  mp4Mode?: 'fast_copy' | 'accurate'
+  keepAudio?: boolean
+  gifFps?: number
+  gifMaxWidth?: number
+}
+
+export interface VideoClipExportResult {
+  ok: boolean
+  filePath?: string
+  createdAssetId?: number
+  fileSize?: number
+  error?: string
+}
+
 export interface XiyunApi {
   sources: {
     list: () => Promise<SourceRoot[]>
@@ -726,6 +781,11 @@ export interface XiyunApi {
     saveCollageImage: (req: CollageSaveRequest) => Promise<CollageSaveResult>
     batchRename: (items: BatchRenameItem[]) => Promise<BatchRenameResult>
     pickConvertOutputDir: () => Promise<string | null>
+    markViewed: (ids: number[]) => Promise<void>
+    clearRecentlyViewed: () => Promise<number>
+    saveVideoFrameAsImage: (assetId: number, pngDataUrl: string, timeSec: number) => Promise<VideoFrameCaptureResult>
+    exportVideoClip: (opts: VideoClipExportOptions) => Promise<VideoClipExportResult>
+    pickVideoExportPath: (opts: { defaultName: string; format: 'mp4' | 'gif' }) => Promise<string | null>
   }
   groups: {
     listTree: () => Promise<GroupNode[]>
@@ -755,6 +815,8 @@ export interface XiyunApi {
       groupIds: number[],
       limitPerGroup?: number
     ) => Promise<Record<number, GroupPreviewThumb[]>>
+    pickExportTarget: (opts: { groupName: string; format: 'zip' | 'folder' }) => Promise<string | null>
+    exportAssets: (opts: GroupExportOptions) => Promise<GroupExportResult>
   }
   settings: {
     getAll: () => Promise<AppSettings>
@@ -773,7 +835,10 @@ export interface XiyunApi {
     openExternal: (filePath: string) => Promise<void>
     openExternalUrl: (url: string) => Promise<void>
     copyPath: (filePath: string) => Promise<void>
-    copyFilesToClipboard: (filePaths: string[], mode?: 'file' | 'image') => Promise<{ ok: boolean; error?: string }>
+    copyFilesToClipboard: (
+      filePaths: string[],
+      mode?: 'file' | 'image' | 'light_image'
+    ) => Promise<{ ok: boolean; error?: string; width?: number; height?: number }>
     startDragOut: (filePaths: string[], thumbPath?: string | null) => void
     checkFfmpeg: () => Promise<FfmpegStatus>
     getPathForFile: (file: File) => string
@@ -818,6 +883,14 @@ export interface XiyunApi {
     restart: () => Promise<WebClipperStatus>
     openExtensionFolder: () => Promise<{ ok: boolean; path: string }>
   }
+  pinRef: {
+    open: (assetId: number) => Promise<{ ok: boolean; error?: string }>
+    setOpacity: (opacity: number) => Promise<void>
+    setAlwaysOnTop: (flag: boolean) => Promise<boolean>
+    beginDrag: () => void
+    updateDrag: () => void
+    endDrag: () => void
+  }
   events: {
     onScanProgress: (cb: (progress: ScanProgress) => void) => () => void
     onThumbReady: (
@@ -839,5 +912,6 @@ export interface XiyunApi {
     onWindowMaximized: (cb: (maximized: boolean) => void) => () => void
     onWebClipperImported: (cb: (info: { count: number; label: string; duplicate?: boolean }) => void) => () => void
     onTrashProgress: (cb: (progress: TrashProgress) => void) => () => void
+    onGroupExportProgress: (cb: (progress: GroupExportProgress) => void) => () => void
   }
 }

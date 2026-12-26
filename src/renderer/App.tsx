@@ -44,6 +44,12 @@ const ImageCropModal = React.lazy(() =>
 const CollageModal = React.lazy(() =>
   import('./components/CollageModal').then((m) => ({ default: m.CollageModal }))
 )
+const GroupExportModal = React.lazy(() =>
+  import('./components/GroupExportModal').then((m) => ({ default: m.GroupExportModal }))
+)
+const VideoClipModal = React.lazy(() =>
+  import('./components/VideoClipModal').then((m) => ({ default: m.VideoClipModal }))
+)
 const DuplicateFinderModal = React.lazy(() =>
   import('./components/DuplicateFinderModal').then((m) => ({ default: m.DuplicateFinderModal }))
 )
@@ -116,6 +122,8 @@ export const App: React.FC = () => {
     hasRenameAssets,
     hasCropAsset,
     hasCollageAssets,
+    hasExportGroup,
+    hasVideoClipModal,
     backdropStyle,
     backdropMotion,
     customBgPath,
@@ -154,6 +162,8 @@ export const App: React.FC = () => {
       hasRenameAssets: s.renameAssetIds.length > 0,
       hasCropAsset: s.cropAssetId != null,
       hasCollageAssets: s.collageAssetIds.length > 0,
+      hasExportGroup: s.exportGroupNode != null,
+      hasVideoClipModal: s.videoClipModal != null,
       backdropStyle: s.settings.backdropStyle,
       backdropMotion: s.settings.backdropMotion,
       customBgPath: s.settings.customBgPath,
@@ -834,6 +844,8 @@ export const App: React.FC = () => {
         {hasRenameAssets && <BatchRenameModal />}
         {hasCropAsset && <ImageCropModal />}
         {hasCollageAssets && <CollageModal />}
+        {hasExportGroup && <GroupExportModal />}
+        {hasVideoClipModal && <VideoClipModal />}
       </Suspense>
       <ConfirmDialog />
       <ClipboardSourceRemoveDialog />
