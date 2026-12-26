@@ -10,6 +10,7 @@ import { app, net } from 'electron'
 import { getDb } from '../db'
 import {
   assignAssetsToGroups,
+  createGroup,
   getAllSettings,
   getAssetById,
   getGroupById,
@@ -76,6 +77,7 @@ interface ImportMetaPayload {
   sourceUrl?: string
   pageTitle?: string
   groupId?: number | null
+  autoDomainGroup?: boolean
   note?: string
   silent?: boolean
 }
@@ -91,6 +93,7 @@ interface UrlImportPayload {
   sourceUrl?: string
   pageTitle?: string
   groupId?: number | null
+  autoDomainGroup?: boolean
   isHls?: boolean
   note?: string
   silent?: boolean
@@ -106,7 +109,26 @@ interface DashImportPayload {
   sourceUrl?: string
   pageTitle?: string
   groupId?: number | null
+  autoDomainGroup?: boolean
   note?: string
+  silent?: boolean
+}
+
+interface ArticleImageItem {
+  url: string
+  alt?: string
+}
+
+interface ArticleImportPayload {
+  title?: string
+  url?: string
+  markdown?: string
+  images?: ArticleImageItem[]
+  groupId?: number | null
+  autoDomainGroup?: boolean
+  referer?: string
+  userAgent?: string
+  cookie?: string
   silent?: boolean
 }
 
@@ -351,6 +373,47 @@ function formatTimestampBase(prefix: string): string {
   return `${prefix}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 }
 
+const FRIENDLY_DOMAIN_NAMES: Record<string, string> = {
+  'pixiv.net': 'Pixiv',
+  'artstation.com': 'ArtStation',
+  'x.com': 'X',
+  'twitter.com': 'X',
+  'bilibili.com': 'Bilibili',
+  'zhihu.com': '知乎',
+  'xiaohongshu.com': '小红书',
+  'weibo.com': '微博',
+  'dribbble.com': 'Dribbble',
+  'pinterest.com': 'Pinterest',
+  'huaban.com': '花瓣',
+  'behance.net': 'Behance',
+  'github.com': 'GitHub',
+  'youtube.com': 'YouTube',
+  'zcool.com.cn': '站酷',
+  'mp.weixin.qq.com': '微信公众号'
+}
+
+function extractSourceDomain(rawUrl?: string): string | null {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '')
+    if (!host) return null
+    for (const key of Object.keys(FRIENDLY_DOMAIN_NAMES)) {
+      if (host === key || host.endsWith(`.${key}`)) return key
+    }
+    const parts = host.split('.')
+    if (parts.length >= 3 && ['co', 'com', 'org', 'net', 'gov', 'edu'].includes(parts[parts.length - 2])) {
+      return parts.slice(-3).join('.')
+    }
+    return parts.length >= 2 ? parts.slice(-2).join('.') : host
+  } catch {
+    return null
+  }
+}
+
+function getFriendlyDomainLabel(domain: string): string {
+  return FRIENDLY_DOMAIN_NAMES[domain] || domain
+}
+
 function buildSourceNote(pageTitle?: string, sourceUrl?: string, customNote?: string): string {
   const lines: string[] = []
   if (customNote && customNote.trim()) {
@@ -358,7 +421,11 @@ function buildSourceNote(pageTitle?: string, sourceUrl?: string, customNote?: st
   }
   if (sourceUrl && /^https?:\/\//i.test(sourceUrl)) {
     const safeTitle = (pageTitle || sourceUrl).replace(/[\[\]\r\n]/g, ' ').trim().slice(0, 120) || sourceUrl
+    const domain = extractSourceDomain(sourceUrl)
     lines.push(`> 来源网页：[${safeTitle}](${sourceUrl})`)
+    if (domain) {
+      lines.push(`> 来源标签：#来源/${domain}`)
+    }
     lines.push(`> 采集时间：${formatNowString()}`)
   }
   return lines.join('\n')
@@ -729,7 +796,7 @@ class WebClipperBridge {
           version: app.getVersion(),
           port: this.port,
           defaultGroupId: settings.webClipperDefaultGroupId ?? null,
-          features: ['upload', 'url', 'batch', 'hls', 'groups', 'screenshot']
+          features: ['upload', 'url', 'batch', 'hls', 'groups', 'screenshot', 'article', 'domain-group']
         })
         return
       }
@@ -807,6 +874,19 @@ class WebClipperBridge {
         return
       }
 
+      if (req.method === 'POST' && pathname === '/api/import/article') {
+        this.lastPingAt = Date.now()
+        const payload = await readJsonBody<ArticleImportPayload>(req, 16 * 1024 * 1024)
+        const outcome = await this.importArticleAsMarkdown(payload, reqAbort.signal)
+        if (outcome.ok && !payload.silent) {
+          this.notifyImported(1, outcome.fileName || '网页文章', false)
+        }
+        if (!res.writableEnded) {
+          sendJson(res, outcome.ok ? 200 : 400, outcome)
+        }
+        return
+      }
+
       if (req.method === 'POST' && pathname === '/api/import/notify-batch') {
         this.lastPingAt = Date.now()
         const payload = await readJsonBody<{ count?: number; label?: string; duplicate?: boolean }>(req, 64 * 1024)
@@ -823,6 +903,7 @@ class WebClipperBridge {
         const payload = await readJsonBody<{
           items: UrlImportPayload[]
           groupId?: number | null
+          autoDomainGroup?: boolean
           pageTitle?: string
           sourceUrl?: string
         }>(req, 8 * 1024 * 1024)
@@ -847,6 +928,8 @@ class WebClipperBridge {
               {
                 ...item,
                 groupId: item.groupId !== undefined ? item.groupId : payload.groupId,
+                autoDomainGroup:
+                  item.autoDomainGroup !== undefined ? item.autoDomainGroup : payload.autoDomainGroup,
                 pageTitle: item.pageTitle || payload.pageTitle,
                 sourceUrl: item.sourceUrl || payload.sourceUrl
               },
@@ -893,11 +976,56 @@ class WebClipperBridge {
     this.onAssetsImportedCb?.({ count, label, duplicate })
   }
 
-  private resolveTargetGroupId(requested?: number | null): number | null {
-    const candidate =
-      requested !== undefined ? requested : (getAllSettings().webClipperDefaultGroupId ?? null)
-    if (candidate == null) return null
-    const g = getGroupById(candidate)
+  private resolveOrCreateDomainGroup(sourceUrl?: string): number | null {
+    const domain = extractSourceDomain(sourceUrl)
+    if (!domain) return null
+    const label = getFriendlyDomainLabel(domain)
+    const tree = listGroupTree()
+
+    const findByName = (nodes: GroupNode[], targetLower: string): GroupNode | null => {
+      for (const n of nodes) {
+        if (n.name.trim().toLowerCase() === targetLower) return n
+        if (n.children.length > 0) {
+          const hit = findByName(n.children, targetLower)
+          if (hit) return hit
+        }
+      }
+      return null
+    }
+
+    const direct = findByName(tree, label.toLowerCase()) || findByName(tree, domain.toLowerCase())
+    if (direct) return direct.id
+
+    let parent = findByName(tree, '网页采集')
+    if (!parent) {
+      const createdParent = createGroup({ name: '网页采集', color: '#06b6d4', groupKind: 'virtual' })
+      parent = { ...createdParent, totalCount: 0, children: [] }
+    }
+    const createdChild = createGroup({
+      name: label,
+      parentId: parent.id,
+      color: '#3b82f6',
+      groupKind: 'virtual'
+    })
+    return createdChild.id
+  }
+
+  private resolveTargetGroupId(
+    requested?: number | null,
+    sourceUrl?: string,
+    autoDomainGroup?: boolean
+  ): number | null {
+    if (requested != null) {
+      const g = getGroupById(requested)
+      return g ? g.id : null
+    }
+    if (autoDomainGroup && sourceUrl) {
+      const autoId = this.resolveOrCreateDomainGroup(sourceUrl)
+      if (autoId != null) return autoId
+    }
+    const fallback = getAllSettings().webClipperDefaultGroupId ?? null
+    if (fallback == null) return null
+    const g = getGroupById(fallback)
     return g ? g.id : null
   }
 
@@ -910,6 +1038,7 @@ class WebClipperBridge {
       sourceUrl?: string
       pageTitle?: string
       groupId?: number | null
+      autoDomainGroup?: boolean
       destDir?: string
       rootId?: number
       note?: string
@@ -948,7 +1077,7 @@ class WebClipperBridge {
         safeExt = '.png'
       }
 
-      const targetGroupId = this.resolveTargetGroupId(opts.groupId)
+      const targetGroupId = this.resolveTargetGroupId(opts.groupId, opts.sourceUrl, opts.autoDomainGroup)
       const resolvedDest =
         opts.destDir && opts.rootId != null
           ? { destDir: opts.destDir, rootId: opts.rootId }
@@ -1070,7 +1199,7 @@ class WebClipperBridge {
       if (buf.length === 0) {
         return { outcome: { ok: false, error: '上传文件为空' }, silent }
       }
-      const targetGroupId = this.resolveTargetGroupId(body.groupId)
+      const targetGroupId = this.resolveTargetGroupId(body.groupId, body.sourceUrl, body.autoDomainGroup)
       const { destDir, rootId } = resolveImportDestination(targetGroupId)
       const tmpPath = makeSameDriveTempPath(destDir, 'up')
       try {
@@ -1085,6 +1214,7 @@ class WebClipperBridge {
         sourceUrl: body.sourceUrl,
         pageTitle: body.pageTitle,
         groupId: targetGroupId,
+        autoDomainGroup: body.autoDomainGroup,
         destDir,
         rootId,
         note: body.note
@@ -1103,7 +1233,7 @@ class WebClipperBridge {
       }
     }
     const silent = Boolean(meta.silent)
-    const targetGroupId = this.resolveTargetGroupId(meta.groupId)
+    const targetGroupId = this.resolveTargetGroupId(meta.groupId, meta.sourceUrl, meta.autoDomainGroup)
     const { destDir, rootId } = resolveImportDestination(targetGroupId)
     const tmpPath = makeSameDriveTempPath(destDir, 'up')
 
@@ -1120,6 +1250,7 @@ class WebClipperBridge {
       sourceUrl: meta.sourceUrl,
       pageTitle: meta.pageTitle,
       groupId: targetGroupId,
+      autoDomainGroup: meta.autoDomainGroup,
       destDir,
       rootId,
       note: meta.note
@@ -1203,7 +1334,11 @@ class WebClipperBridge {
       return { ok: false, error: '安全策略：禁止访问本地回环或元数据地址' }
     }
 
-    const targetGroupId = this.resolveTargetGroupId(payload.groupId)
+    const targetGroupId = this.resolveTargetGroupId(
+      payload.groupId,
+      payload.sourceUrl || payload.referer,
+      payload.autoDomainGroup
+    )
     const { destDir, rootId } = resolveImportDestination(targetGroupId)
 
     const isHls = Boolean(payload.isHls) || /\.m3u8(\?|$)/i.test(rawUrl)
@@ -1338,7 +1473,11 @@ class WebClipperBridge {
       return { ok: false, error: '合并 B站/DASH 音画分离视频需要 FFmpeg，请在设置 → 媒体与缓存中配置 FFmpeg 路径' }
     }
 
-    const targetGroupId = this.resolveTargetGroupId(payload.groupId)
+    const targetGroupId = this.resolveTargetGroupId(
+      payload.groupId,
+      payload.sourceUrl || payload.referer,
+      payload.autoDomainGroup
+    )
     const { destDir, rootId } = resolveImportDestination(targetGroupId)
     const stamp = `${Date.now()}_${Math.random().toString(36).slice(2)}`
     const tmpVideo = path.join(destDir, `.pv_tmp_dash_v_${stamp}.m4s`)
@@ -1388,6 +1527,141 @@ class WebClipperBridge {
       await fsp.unlink(tmpVideo).catch(() => undefined)
       if (tmpAudio) await fsp.unlink(tmpAudio).catch(() => undefined)
       await fsp.unlink(tmpOut).catch(() => undefined)
+    }
+  }
+
+  private async importArticleAsMarkdown(
+    payload: ArticleImportPayload,
+    signal?: AbortSignal
+  ): Promise<ClipImportOutcome & { downloadedImages?: number; totalImages?: number }> {
+    const sourceUrl = (payload.url || '').trim()
+    const rawMd = (payload.markdown || '').trim()
+    if (!rawMd) {
+      return { ok: false, error: '未提取到文章正文内容' }
+    }
+
+    const targetGroupId = this.resolveTargetGroupId(payload.groupId, sourceUrl, payload.autoDomainGroup)
+    const { destDir, rootId } = resolveImportDestination(targetGroupId)
+    const cleanTitle = sanitizeFileName(payload.title || '网页文章', formatTimestampBase('Article')).slice(0, 72)
+    const stamp = formatTimestampBase('art').replace(/^art_/, '')
+    const articleDir = makeUniquePath(destDir, `${cleanTitle}_${stamp}`, this.reservedPaths)
+    const reservedDirKey = articleDir.toLowerCase()
+    const imagesDir = path.join(articleDir, 'images')
+    const mdFileName = `${cleanTitle}.md`
+    const mdFilePath = path.join(articleDir, mdFileName)
+
+    try {
+      const uniqueImgs: string[] = []
+      if (Array.isArray(payload.images)) {
+        for (const it of payload.images) {
+          const u = (it?.url || '').trim()
+          if (u && /^https?:\/\//i.test(u) && !uniqueImgs.includes(u) && uniqueImgs.length < 60) {
+            uniqueImgs.push(u)
+          }
+        }
+      }
+
+      await fsp.mkdir(articleDir, { recursive: true })
+      if (uniqueImgs.length > 0) {
+        await fsp.mkdir(imagesDir, { recursive: true })
+      }
+
+      const headers = {
+        referer: payload.referer || sourceUrl,
+        userAgent: payload.userAgent,
+        cookie: payload.cookie
+      }
+      const urlToLocalRel = new Map<string, string>()
+      let downloadedImages = 0
+      let cursor = 0
+
+      const imgWorker = async () => {
+        while (cursor < uniqueImgs.length && !signal?.aborted) {
+          const idx = cursor++
+          const imgUrl = uniqueImgs[idx]
+          const tmpImg = makeSameDriveTempPath(imagesDir, `a${idx}`, '.part')
+          const dl = await this.downloadUrlToTemp(imgUrl, headers, tmpImg, signal)
+          if (!dl.ok) continue
+          try {
+            const head = await readHeadBytes(tmpImg, 64)
+            const ext = detectExtFromMagicBytes(head) || extFromMimeType(dl.mimeType) || extFromUrl(imgUrl) || '.jpg'
+            if (!IMAGE_EXTS.has(ext.toLowerCase())) {
+              await fsp.unlink(tmpImg).catch(() => undefined)
+              continue
+            }
+            const finalImgName = `img_${String(idx + 1).padStart(2, '0')}${ext.toLowerCase()}`
+            const finalImgPath = path.join(imagesDir, finalImgName)
+            await fsp.rename(tmpImg, finalImgPath)
+            urlToLocalRel.set(imgUrl, `./images/${finalImgName}`)
+            downloadedImages++
+          } catch {
+            await fsp.unlink(tmpImg).catch(() => undefined)
+          }
+        }
+      }
+
+      if (uniqueImgs.length > 0) {
+        await Promise.all(Array.from({ length: Math.min(3, uniqueImgs.length) }, () => imgWorker()))
+      } else {
+        await fsp.rmdir(imagesDir).catch(() => undefined)
+      }
+      if (downloadedImages === 0 && fs.existsSync(imagesDir)) {
+        await fsp.rmdir(imagesDir).catch(() => undefined)
+      }
+
+      let finalMd = rawMd
+      for (const [remoteUrl, relPath] of urlToLocalRel.entries()) {
+        finalMd = finalMd.split(remoteUrl).join(relPath)
+      }
+
+      const domain = extractSourceDomain(sourceUrl)
+      const frontmatterLines = [
+        '---',
+        `title: "${(payload.title || cleanTitle).replace(/"/g, '\\"')}"`,
+        sourceUrl ? `source: "${sourceUrl.replace(/"/g, '\\"')}"` : '',
+        domain ? `domain: "${domain}"` : '',
+        `clipped_at: "${formatNowString()}"`,
+        domain ? `tags: ["来源/${domain}"]` : '',
+        '---',
+        '',
+        `# ${payload.title || cleanTitle}`,
+        '',
+        finalMd,
+        ''
+      ].filter((line, idx) => line !== '' || idx >= 6)
+
+      const content = frontmatterLines.join('\n')
+      return await watcherManager.withSuppressedRoots([rootId], async () => {
+        await fsp.writeFile(mdFilePath, content, 'utf8')
+        await indexScanner.indexSingleFile(rootId, mdFilePath, undefined, { allowRelink: false })
+        const assetId = findAssetIdByPath(mdFilePath)
+        if (assetId != null) {
+          if (targetGroupId != null) {
+            assignAssetsToGroups([assetId], [targetGroupId])
+            this.recordRecentGroup(targetGroupId)
+          }
+          const settings = getAllSettings()
+          if (settings.webClipperAutoNote !== false) {
+            const noteText = buildSourceNote(
+              payload.title || cleanTitle,
+              sourceUrl,
+              downloadedImages > 0 ? `已同时本地保存 ${downloadedImages} 张文章配图` : undefined
+            )
+            if (noteText) updateAssetNote(assetId, noteText)
+          }
+        }
+        return {
+          ok: true,
+          fileName: mdFileName,
+          downloadedImages,
+          totalImages: uniqueImgs.length,
+          asset: assetId != null ? getAssetById(assetId) ?? undefined : undefined
+        }
+      })
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      this.reservedPaths.delete(reservedDirKey)
     }
   }
 }

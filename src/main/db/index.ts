@@ -447,6 +447,69 @@ export function initDatabase(): DatabaseSync {
         console.warn('[DB] ext lowercase migration warning:', extErr)
       }
     }
+
+    if (userVersion < 3) {
+      try {
+        db.exec(`
+          UPDATE assets
+          SET media_type = 'image'
+          WHERE media_type = 'other'
+            AND LOWER(ext) IN ('.ai','.heic','.heif','.cr2','.cr3','.nef','.arw','.dng','.raf','.tga','.hdr','.exr','.cbz');
+          UPDATE assets
+          SET mime_type = 'application/pdf'
+          WHERE LOWER(ext) = '.ai' AND mime_type != 'application/pdf';
+          UPDATE assets
+          SET media_type = 'text'
+          WHERE media_type = 'other'
+            AND LOWER(ext) IN ('.ttf','.otf','.woff','.woff2','.docx','.xlsx','.pptx','.zip');
+          UPDATE assets SET mime_type = 'font/ttf' WHERE LOWER(ext) = '.ttf';
+          UPDATE assets SET mime_type = 'font/otf' WHERE LOWER(ext) = '.otf';
+          UPDATE assets SET mime_type = 'font/woff' WHERE LOWER(ext) = '.woff';
+          UPDATE assets SET mime_type = 'font/woff2' WHERE LOWER(ext) = '.woff2';
+        `)
+        db.exec('PRAGMA user_version = 3;')
+      } catch (v3Err) {
+        console.warn('[DB] v1.2.0 format reclassification warning:', v3Err)
+      }
+    }
+
+    // Clear previously cached ComfyUI metadata (reading temporarily removed pending redesign)
+    try {
+      const comfyRows = db
+        .prepare(`SELECT id, extra_meta, text_snippet FROM assets WHERE extra_meta LIKE '%"source":"comfyui"%'`)
+        .all() as Array<{ id: number; extra_meta: string | null; text_snippet: string | null }>
+      if (comfyRows.length > 0) {
+        const updWithSnippet = db.prepare(`UPDATE assets SET extra_meta = ?, text_snippet = NULL WHERE id = ?`)
+        const updMetaOnly = db.prepare(`UPDATE assets SET extra_meta = ? WHERE id = ?`)
+        db.exec('BEGIN;')
+        try {
+          for (const r of comfyRows) {
+            if (!r.extra_meta) continue
+            try {
+              const parsed = JSON.parse(r.extra_meta) as Record<string, unknown>
+              const ai = parsed.aiMeta as { source?: string } | undefined
+              if (ai?.source === 'comfyui') {
+                delete parsed.aiMeta
+                const nextMeta = JSON.stringify(parsed)
+                if (r.text_snippet && r.text_snippet.startsWith('ComfyUI')) {
+                  updWithSnippet.run(nextMeta, r.id)
+                } else {
+                  updMetaOnly.run(nextMeta, r.id)
+                }
+              }
+            } catch {
+              // ignore malformed JSON
+            }
+          }
+          db.exec('COMMIT;')
+        } catch (cleanupErr) {
+          db.exec('ROLLBACK;')
+          throw cleanupErr
+        }
+      }
+    } catch (cleanErr) {
+      console.warn('[DB] ComfyUI metadata cleanup warning:', cleanErr)
+    }
   } catch (err) {
     console.warn('[DB] v0.8.0 groups column migration warning:', err)
   }

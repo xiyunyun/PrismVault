@@ -8,8 +8,10 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Code,
   Copy,
+  Crop,
   ExternalLink,
   Eye,
   File,
@@ -21,20 +23,33 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Save,
   ZoomIn,
   ZoomOut
 } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { SAFE_MARKDOWN_COMPONENTS } from '../utils/markdown'
 import { getFileMediaUrl, getThumbMediaUrl } from '../utils/mediaUrl'
+import {
+  consumePendingMediaSeek,
+  extractTimestampsFromNote,
+  registerMediaTimeGetter,
+  requestMediaSeek,
+  subscribeMediaSeek
+} from '../utils/mediaPlaybackBus'
 import { detectImageTransparency } from '../utils/imageAlpha'
 import {
   formatDuration,
   formatFileSize,
   is3DModelExt,
+  isAiVectorExt,
+  isArchiveExt,
   isCadExt,
+  isFontExt,
+  isHdriExt,
   isMarkdownExt,
-  isPdfExt,
+  isOfficeExt,
+  isPdfLikeExt,
   isReadableTextExt
 } from '@shared/mediaTypes'
 import type { Asset, TextContentResult } from '@shared/types'
@@ -44,6 +59,21 @@ const Model3DPreview = React.lazy(() =>
 )
 const CadPreview = React.lazy(() =>
   import('./CadPreview').then((m) => ({ default: m.CadPreview }))
+)
+const FontPreview = React.lazy(() =>
+  import('./FontPreview').then((m) => ({ default: m.FontPreview }))
+)
+const HdriTexturePreview = React.lazy(() =>
+  import('./HdriTexturePreview').then((m) => ({ default: m.HdriTexturePreview }))
+)
+const OfficePreview = React.lazy(() =>
+  import('./OfficePreview').then((m) => ({ default: m.OfficePreview }))
+)
+const ArchivePreview = React.lazy(() =>
+  import('./ArchivePreview').then((m) => ({ default: m.ArchivePreview }))
+)
+const AudioWaveformPlayer = React.lazy(() =>
+  import('./AudioWaveformPlayer').then((m) => ({ default: m.AudioWaveformPlayer }))
 )
 
 const ZOOM_STEPS = [0.25, 0.35, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5]
@@ -66,6 +96,7 @@ interface ImageControlHandle {
   resetFit: () => void
   rotateCw: () => void
   rotateCcw: () => void
+  resetRotation: () => void
 }
 
 // ===================== High-Performance GPU Image Stage =====================
@@ -241,7 +272,7 @@ const ImageStage: React.FC<{
     return () => {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current)
     }
-  }, [asset.id, asset.ext, applyTransform, onAlphaDetected])
+  }, [asset.id, asset.ext, fileUrl, applyTransform, onAlphaDetected])
 
   const stepScale = useCallback(
     (dir: 1 | -1, anchorClientX?: number, anchorClientY?: number, animate = false) => {
@@ -303,17 +334,23 @@ const ImageStage: React.FC<{
     applyTransform(true)
   }, [applyTransform])
 
+  const resetRotation = useCallback(() => {
+    tfRef.current = { ...tfRef.current, rotation: 0 }
+    applyTransform(false)
+  }, [applyTransform])
+
   useEffect(() => {
     controlRef.current = {
       zoomStep: (dir) => stepScale(dir, undefined, undefined, true),
       resetFit,
       rotateCw,
-      rotateCcw
+      rotateCcw,
+      resetRotation
     }
     return () => {
       controlRef.current = null
     }
-  }, [controlRef, stepScale, resetFit, rotateCw, rotateCcw])
+  }, [controlRef, stepScale, resetFit, rotateCw, rotateCcw, resetRotation])
 
   // Non-passive wheel listener supporting XOR swap between Zoom and Prev/Next navigation via Ctrl
   useEffect(() => {
@@ -495,10 +532,12 @@ export const InlinePreview: React.FC = () => {
     previewWheelMode,
     previewAssetId,
     setPreviewAssetId,
+    openImageCrop,
     toggleFavorite,
     patchThumbReady,
     refreshAssets,
-    showToast
+    showToast,
+    confirm
   } = useLibraryStore(
     useShallow((s) => ({
       assets: s.assets,
@@ -509,10 +548,12 @@ export const InlinePreview: React.FC = () => {
       previewWheelMode: s.settings.previewWheelMode,
       previewAssetId: s.previewAssetId,
       setPreviewAssetId: s.setPreviewAssetId,
+      openImageCrop: s.openImageCrop,
       toggleFavorite: s.toggleFavorite,
       patchThumbReady: s.patchThumbReady,
       refreshAssets: s.refreshAssets,
-      showToast: s.showToast
+      showToast: s.showToast,
+      confirm: s.confirm
     }))
   )
 
@@ -525,10 +566,27 @@ export const InlinePreview: React.FC = () => {
   const imageControlRef = useRef<ImageControlHandle | null>(null)
   const stageContainerRef = useRef<HTMLDivElement>(null)
   const videoElRef = useRef<HTMLVideoElement>(null)
-  const audioElRef = useRef<HTMLAudioElement>(null)
   const lastWheelNavRef = useRef(0)
 
-  // Release <video>/<audio> decoders promptly when switching assets or unmounting
+  // Register video currentTime getter & seek subscription for timestamp notes
+  useEffect(() => {
+    if (!asset || asset.mediaType !== 'video') return
+    const assetId = asset.id
+    const unregGetter = registerMediaTimeGetter(assetId, () => videoElRef.current?.currentTime ?? null)
+    const unregSeek = subscribeMediaSeek(assetId, (secs) => {
+      const vid = videoElRef.current
+      if (!vid) return
+      const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : Infinity
+      vid.currentTime = Math.max(0, Math.min(dur, secs))
+      vid.play().catch(() => undefined)
+    })
+    return () => {
+      unregGetter()
+      unregSeek()
+    }
+  }, [asset?.id, asset?.mediaType])
+
+  // Release <video> decoder promptly when switching assets or unmounting
   useEffect(() => {
     return () => {
       const vid = videoElRef.current
@@ -537,16 +595,6 @@ export const InlinePreview: React.FC = () => {
           vid.pause()
           vid.removeAttribute('src')
           vid.load()
-        } catch {
-          // ignore
-        }
-      }
-      const aud = audioElRef.current
-      if (aud) {
-        try {
-          aud.pause()
-          aud.removeAttribute('src')
-          aud.load()
         } catch {
           // ignore
         }
@@ -563,6 +611,9 @@ export const InlinePreview: React.FC = () => {
   const hoveringRightBtnRef = useRef(false)
 
   const [zoomScale, setZoomScale] = useState(1)
+  const [rotationDeg, setRotationDeg] = useState(0)
+  const [saveRotMenuOpen, setSaveRotMenuOpen] = useState(false)
+  const [savingRotation, setSavingRotation] = useState(false)
   const [imageHasAlpha, setImageHasAlpha] = useState(false)
   const [alphaBackdrop, setAlphaBackdrop] = useState<AlphaBackdropMode>('checkerboard')
   const [eyedropperActive, setEyedropperActive] = useState(false)
@@ -615,6 +666,11 @@ export const InlinePreview: React.FC = () => {
 
   const handleStageMouseMove = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      if (asset && (isArchiveExt(asset.ext) || isFontExt(asset.ext))) {
+        if (showLeftEdge) setShowLeftEdge(false)
+        if (showRightEdge) setShowRightEdge(false)
+        return
+      }
       const rect = e.currentTarget.getBoundingClientRect()
       const relX = e.clientX - rect.left
       const nearLeft = relX <= EDGE_ZONE_PX
@@ -626,7 +682,7 @@ export const InlinePreview: React.FC = () => {
       if (nearRight) revealRightEdge()
       else if (showRightEdge) scheduleHideRightEdge()
     },
-    [revealLeftEdge, scheduleHideLeftEdge, revealRightEdge, scheduleHideRightEdge, showLeftEdge, showRightEdge]
+    [asset, revealLeftEdge, scheduleHideLeftEdge, revealRightEdge, scheduleHideRightEdge, showLeftEdge, showRightEdge]
   )
 
   const handleStageMouseLeave = useCallback(() => {
@@ -636,6 +692,8 @@ export const InlinePreview: React.FC = () => {
 
   useEffect(() => {
     setZoomScale(1)
+    setRotationDeg(0)
+    setSaveRotMenuOpen(false)
     setVideoError(false)
     setTextData(null)
     setMdRenderMode('rendered')
@@ -786,8 +844,13 @@ export const InlinePreview: React.FC = () => {
         setEyedropperActive((v) => !v)
       } else if (asset.mediaType === 'image' && e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
-        if (e.shiftKey) imageControlRef.current?.rotateCcw()
-        else imageControlRef.current?.rotateCw()
+        if (e.shiftKey) {
+          imageControlRef.current?.rotateCcw()
+          setRotationDeg((d) => (d + 270) % 360)
+        } else {
+          imageControlRef.current?.rotateCw()
+          setRotationDeg((d) => (d + 90) % 360)
+        }
       } else if (asset.mediaType === 'image' && (e.key === '+' || e.key === '=')) {
         imageControlRef.current?.zoomStep(1)
       } else if (asset.mediaType === 'image' && e.key === '-') {
@@ -840,13 +903,110 @@ export const InlinePreview: React.FC = () => {
 
   if (!asset) return null
 
-  const fileUrl = getFileMediaUrl(asset.id)
+  const fileUrl = getFileMediaUrl(asset.id, asset.mediaType === 'image' ? asset.modifiedAt : undefined)
   const thumbUrl = getThumbMediaUrl(asset.thumbPath)
+
+  const handleSaveRotation = async (mode: 'overwrite' | 'save_as') => {
+    setSaveRotMenuOpen(false)
+    const angle = (((rotationDeg % 360) + 360) % 360) as 0 | 90 | 180 | 270
+    if (angle === 0 || savingRotation) return
+    if (mode === 'overwrite') {
+      const ok = await confirm({
+        title: '覆盖保存旋转结果',
+        message: `确定将「${asset.fileName}」顺时针旋转 ${angle}° 并覆盖原文件吗？`,
+        detail: '如需保留原图，请选择「另存为副本」。',
+        confirmText: '覆盖保存',
+        variant: 'warning'
+      })
+      if (!ok) return
+    }
+    setSavingRotation(true)
+    try {
+      const res = await window.api.assets.rotateImageSave({
+        assetId: asset.id,
+        angle,
+        mode
+      })
+      if (!res.ok) {
+        showToast(res.error || '保存旋转失败', 'error')
+        return
+      }
+      imageControlRef.current?.resetRotation()
+      setRotationDeg(0)
+      await refreshAssets()
+      showToast(
+        mode === 'overwrite'
+          ? `已旋转 ${angle}° 并保存到原文件`
+          : `已将旋转 ${angle}° 的结果另存为副本`,
+        'success'
+      )
+    } catch {
+      showToast('保存旋转失败，请重试', 'error')
+    } finally {
+      setSavingRotation(false)
+    }
+  }
   const isFitScale = Math.abs(zoomScale - 1) < 0.02
   const hasPrev = currentIndex > 0
   const hasNext = currentIndex < assets.length - 1 || hasMoreAssets
+  const showEdgeNav = !isArchiveExt(asset.ext) && !isFontExt(asset.ext)
 
   const renderInlineContent = () => {
+    if (isArchiveExt(asset.ext)) {
+      return (
+        <Suspense
+          fallback={
+            <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
+              <RefreshCw className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                正在加载压缩包浏览组件...
+              </div>
+            </div>
+          }
+        >
+          <ArchivePreview asset={asset} />
+        </Suspense>
+      )
+    }
+
+    if (isOfficeExt(asset.ext)) {
+      return (
+        <Suspense
+          fallback={
+            <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
+              <RefreshCw className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                正在加载 Office 文档预览...
+              </div>
+            </div>
+          }
+        >
+          <OfficePreview asset={asset} />
+        </Suspense>
+      )
+    }
+
+    if (asset.mediaType === 'image' && isHdriExt(asset.ext)) {
+      return (
+        <Suspense
+          fallback={
+            <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
+              <RefreshCw className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                正在加载 HDRI / EXR 全景预览...
+              </div>
+            </div>
+          }
+        >
+          <HdriTexturePreview
+            asset={asset}
+            onThumbSaved={({ assetId, thumbPath }) => patchThumbReady({ assetId, thumbPath })}
+            onToast={showToast}
+          />
+        </Suspense>
+      )
+    }
+
     if (asset.mediaType === 'image') {
       return (
         <ImageStage
@@ -868,8 +1028,9 @@ export const InlinePreview: React.FC = () => {
     }
 
     if (asset.mediaType === 'video') {
+      const videoMarkers = extractTimestampsFromNote(asset.note)
       return (
-        <div className="w-full h-full flex flex-col items-center justify-center p-5">
+        <div className="w-full h-full flex flex-col items-center justify-center p-5 gap-3">
           {videoError ? (
             <div
               className="max-w-md rounded-xl border p-6 text-center space-y-3"
@@ -890,16 +1051,56 @@ export const InlinePreview: React.FC = () => {
               </button>
             </div>
           ) : (
-            <video
-              ref={videoElRef}
-              key={asset.id}
-              src={fileUrl}
-              crossOrigin="anonymous"
-              controls
-              autoPlay
-              onError={() => setVideoError(true)}
-              className="max-w-full max-h-full rounded-xl shadow-xl bg-black outline-none"
-            />
+            <>
+              <video
+                ref={videoElRef}
+                key={asset.id}
+                src={fileUrl}
+                crossOrigin="anonymous"
+                controls
+                autoPlay
+                onLoadedMetadata={(e) => {
+                  const pending = consumePendingMediaSeek(asset.id)
+                  if (pending != null) {
+                    const dur = Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0 ? e.currentTarget.duration : pending
+                    e.currentTarget.currentTime = Math.max(0, Math.min(dur, pending))
+                  }
+                }}
+                onError={() => setVideoError(true)}
+                className="max-w-full flex-1 min-h-0 rounded-xl shadow-xl bg-black outline-none"
+              />
+              {videoMarkers.length > 0 && (
+                <div
+                  className="max-w-4xl w-full flex items-center gap-1.5 flex-wrap justify-center px-3 py-1.5 rounded-lg border shrink-0"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                  {videoMarkers.map((mk) => (
+                    <button
+                      key={mk.seconds}
+                      type="button"
+                      onClick={() => requestMediaSeek(asset.id, mk.seconds)}
+                      className="px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1 hover:border-[var(--accent)] cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)'
+                      }}
+                      title={mk.snippet || `跳转到 ${mk.label}`}
+                    >
+                      <span className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                        {mk.label}
+                      </span>
+                      {mk.snippet && (
+                        <span className="max-w-[140px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                          {mk.snippet}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       )
@@ -907,16 +1108,16 @@ export const InlinePreview: React.FC = () => {
 
     if (asset.mediaType === 'audio') {
       return (
-        <div className="w-full h-full flex items-center justify-center p-6">
+        <div className="w-full h-full flex items-center justify-center p-6 overflow-y-auto">
           <div
-            className="w-full max-w-lg rounded-2xl border p-7 shadow-lg flex flex-col items-center gap-5"
+            className="w-full max-w-2xl rounded-2xl border p-7 shadow-lg flex flex-col items-center gap-5"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
           >
-            <div className="w-48 h-48 rounded-2xl overflow-hidden shadow-md flex items-center justify-center bg-gradient-to-br from-emerald-500/20 to-sky-500/25 border border-white/10">
+            <div className="w-40 h-40 rounded-2xl overflow-hidden shadow-md flex items-center justify-center bg-gradient-to-br from-emerald-500/20 to-sky-500/25 border border-white/10">
               {thumbUrl ? (
                 <img src={thumbUrl} alt={asset.fileName} className="w-full h-full object-cover" />
               ) : (
-                <Music className="w-16 h-16" style={{ color: 'var(--accent)' }} />
+                <Music className="w-14 h-14" style={{ color: 'var(--accent)' }} />
               )}
             </div>
             <div className="text-center space-y-1 max-w-full">
@@ -934,20 +1135,72 @@ export const InlinePreview: React.FC = () => {
                 {asset.extraMeta?.bitrate ? ` · ${Math.round(asset.extraMeta.bitrate / 1000)} kbps` : ''}
               </div>
             </div>
-            <audio ref={audioElRef} key={asset.id} src={fileUrl} controls autoPlay className="w-full" />
+            <Suspense
+              fallback={
+                <div className="w-full h-24 rounded-xl border flex items-center justify-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                  正在加载波形播放器...
+                </div>
+              }
+            >
+              <AudioWaveformPlayer
+                assetId={asset.id}
+                fileUrl={fileUrl}
+                fileSize={asset.fileSize}
+                initialDuration={asset.duration}
+                note={asset.note}
+              />
+            </Suspense>
           </div>
         </div>
       )
     }
 
-    if (asset.mediaType === 'text' && isPdfExt(asset.ext)) {
+    if (isFontExt(asset.ext)) {
       return (
-        <div className="w-full h-full p-3 flex items-center justify-center">
+        <Suspense
+          fallback={
+            <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
+              <RefreshCw className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                正在加载字体预览工作台...
+              </div>
+            </div>
+          }
+        >
+          <FontPreview asset={asset} onSelectFontAsset={(id) => setPreviewAssetId(id)} />
+        </Suspense>
+      )
+    }
+
+    if (isPdfLikeExt(asset.ext)) {
+      const isAi = isAiVectorExt(asset.ext)
+      return (
+        <div className="w-full h-full p-3 flex flex-col gap-2">
+          {isAi && (
+            <div
+              className="px-3 py-1.5 rounded-md border text-xs flex items-center justify-between gap-2 shrink-0"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              <span>正在以 PDF 兼容模式预览 Adobe Illustrator (.ai) 文件</span>
+              <button
+                type="button"
+                onClick={() => window.api.system.openExternal(asset.filePath)}
+                className="text-xs font-medium cursor-pointer hover:underline shrink-0"
+                style={{ color: 'var(--accent)' }}
+              >
+                用 Illustrator 打开
+              </button>
+            </div>
+          )}
           <iframe
             key={asset.id}
             src={fileUrl}
             title={asset.fileName}
-            className="w-full h-full rounded-lg border bg-white"
+            className="flex-1 w-full rounded-lg border bg-white"
             style={{ borderColor: 'var(--border-subtle)' }}
           />
         </div>
@@ -977,7 +1230,37 @@ export const InlinePreview: React.FC = () => {
               </div>
             ) : isMd && mdRenderMode === 'rendered' ? (
               <div className="markdown-body max-w-4xl mx-auto">
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    ...SAFE_MARKDOWN_COMPONENTS,
+                    img: ({ src, alt }) => {
+                      let resolvedSrc = src || ''
+                      if (
+                        resolvedSrc &&
+                        !/^(?:https?:|data:|xiyun-media:)/i.test(resolvedSrc)
+                      ) {
+                        const cleanRel = resolvedSrc
+                          .replace(/\\/g, '/')
+                          .replace(/^\.\//, '')
+                          .replace(/^\/+/, '')
+                          .split('/')
+                          .filter(Boolean)
+                          .map((seg) => encodeURIComponent(seg))
+                          .join('/')
+                        resolvedSrc = `xiyun-media://asset-${asset.id}/${cleanRel}`
+                      }
+                      return (
+                        <img
+                          src={resolvedSrc}
+                          alt={alt || ''}
+                          loading="lazy"
+                          className="max-w-full rounded-lg"
+                        />
+                      )
+                    }
+                  }}
+                >
                   {textData?.content || ''}
                 </ReactMarkdown>
               </div>
@@ -1241,19 +1524,74 @@ export const InlinePreview: React.FC = () => {
               <div className="w-px h-4 mx-0.5" style={{ backgroundColor: 'var(--border-subtle)' }} />
               <button
                 type="button"
-                onClick={() => imageControlRef.current?.rotateCcw()}
+                onClick={() => {
+                  imageControlRef.current?.rotateCcw()
+                  setRotationDeg((d) => (d + 270) % 360)
+                }}
                 className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="逆时针旋转 90°"
+                title="逆时针旋转 90° (Shift+R)"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => imageControlRef.current?.rotateCw()}
+                onClick={() => {
+                  imageControlRef.current?.rotateCw()
+                  setRotationDeg((d) => (d + 90) % 360)
+                }}
                 className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-                title="顺时针旋转 90°"
+                title="顺时针旋转 90° (R)"
               >
                 <RotateCw className="w-3.5 h-3.5" />
+              </button>
+              {rotationDeg !== 0 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    disabled={savingRotation}
+                    onClick={() => setSaveRotMenuOpen((v) => !v)}
+                    className="h-7 px-2 rounded text-xs font-medium text-white flex items-center gap-1 cursor-pointer ml-0.5 disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--accent-solid)' }}
+                    title="将当前旋转真正保存到磁盘文件"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>{savingRotation ? '保存中' : '保存旋转'}</span>
+                  </button>
+                  {saveRotMenuOpen && (
+                    <div
+                      className="absolute right-0 top-full mt-1.5 w-36 rounded-lg border shadow-xl py-1 z-40 text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-strong)'
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveRotation('save_as')}
+                        className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        另存为副本
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveRotation('overwrite')}
+                        className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                        style={{ color: 'var(--warning)' }}
+                      >
+                        覆盖原文件
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => openImageCrop(asset.id)}
+                className="h-7 w-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="快速裁剪图片"
+              >
+                <Crop className="w-3.5 h-3.5" />
               </button>
               {imageHasAlpha && (
                 <>
@@ -1369,14 +1707,14 @@ export const InlinePreview: React.FC = () => {
         {renderInlineContent()}
 
         {/* Edge Hover Sensor Strips (ensures edge detection works even over PDF iframes) */}
-        {hasPrev && (
+        {showEdgeNav && hasPrev && (
           <div
             onMouseEnter={revealLeftEdge}
             onMouseLeave={scheduleHideLeftEdge}
             className="absolute left-0 top-12 bottom-12 w-6 z-20"
           />
         )}
-        {hasNext && (
+        {showEdgeNav && hasNext && (
           <div
             onMouseEnter={revealRightEdge}
             onMouseLeave={scheduleHideRightEdge}
@@ -1385,7 +1723,7 @@ export const InlinePreview: React.FC = () => {
         )}
 
         {/* Left Edge Floating Previous Button (fades smoothly after 2s away from edge) */}
-        {hasPrev && (
+        {showEdgeNav && hasPrev && (
           <button
             type="button"
             onClick={goPrev}
@@ -1412,7 +1750,7 @@ export const InlinePreview: React.FC = () => {
         )}
 
         {/* Right Edge Floating Next Button (fades smoothly after 2s away from edge) */}
-        {hasNext && (
+        {showEdgeNav && hasNext && (
           <button
             type="button"
             onClick={goNext}

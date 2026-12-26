@@ -35,6 +35,7 @@ import {
   getGroupPreviewThumbs,
   getLibraryStats,
   getMissing3DModelThumbs,
+  getMissingPdfThumbs,
   getMissingAssetIds,
   getSourceRootById,
   listGroupTree,
@@ -61,7 +62,10 @@ import { watcherManager } from '../indexer/watcher'
 import { resolveFfmpeg } from '../indexer/ffmpeg'
 import { parseCadForPreview } from '../indexer/cad'
 import { renderPsdToPngBuffer } from '../indexer/psd'
-import { decodeTextBuffer, isCadExt, isPsdExt, stripThumbVersion } from '@shared/mediaTypes'
+import { decodeTextBuffer, isCadExt, isHdriExt, isHeicExt, isPdfLikeExt, isPsdExt, isRawImageExt, stripThumbVersion } from '@shared/mediaTypes'
+import { buildAiSearchSnippet, extractAiGenerationMeta, readRawAiWorkflowText } from '../indexer/aiMeta'
+import { extractExifMeta } from '../indexer/rawExif'
+import { listArchiveEntries, readOfficeDocument } from '../indexer/zipArchive'
 import {
   commitClipboardImport,
   getClipboardStats,
@@ -70,7 +74,14 @@ import {
   migrateClipboardDir
 } from '../indexer/clipboardImport'
 import { inspectEagleLibrary, migrateFromEagle } from '../indexer/eagleMigrator'
-import { convertImageAssets, resizeImageAssets } from '../indexer/imageConverter'
+import {
+  convertImageAssets,
+  cropImageAsset,
+  indexSavedCollageIfInsideRoot,
+  resizeImageAssets,
+  rotateImageAsset
+} from '../indexer/imageConverter'
+import { batchRenameAssets } from '../indexer/batchRenamer'
 import {
   assignAssetsToGroupsWithDiskSync,
   convertVirtualGroupToPhysical,
@@ -100,9 +111,13 @@ import type {
   AssetExtraMeta,
   AssetQueryFilter,
   AssetStatus,
+  BatchRenameItem,
   CacheStats,
   ImageConvertOptions,
+  ImageCropOptions,
   ImageResizeOptions,
+  ImageRotateSaveOptions,
+  CollageSaveRequest,
   MoveThumbCacheResult,
   TextContentResult
 } from '@shared/types'
@@ -568,6 +583,10 @@ export function registerIpcHandlers(): void {
     async (_e, id: number, pngDataUrl: string, extraMetaPatch?: Partial<AssetExtraMeta>) => {
       const asset = getAssetById(id)
       if (!asset) return null
+      if (!pngDataUrl && extraMetaPatch && Object.keys(extraMetaPatch).length > 0) {
+        mergeAssetExtraMeta(asset.id, extraMetaPatch)
+        return null
+      }
       const match = /^data:image\/(?:png|webp|jpeg);base64,(.+)$/i.exec(pngDataUrl || '')
       if (!match) return null
 
@@ -576,9 +595,12 @@ export function registerIpcHandlers(): void {
 
       const isCad = isCadExt(asset.ext)
       const isVideo = asset.mediaType === 'video'
-      const targetDir = isVideo ? getThumbCacheDir() : isCad ? getCadThumbCacheDir() : getModelThumbCacheDir()
+      const isPdfLike = isPdfLikeExt(asset.ext)
+      const isHdri = isHdriExt(asset.ext)
+      const useMainThumbDir = isVideo || isPdfLike || isHdri
+      const targetDir = useMainThumbDir ? getThumbCacheDir() : isCad ? getCadThumbCacheDir() : getModelThumbCacheDir()
       const outPath = path.join(targetDir, `${asset.id}.webp`)
-      const relPath = isVideo ? `${asset.id}.webp` : `${isCad ? 'cad' : 'models'}/${asset.id}.webp`
+      const relPath = useMainThumbDir ? `${asset.id}.webp` : `${isCad ? 'cad' : 'models'}/${asset.id}.webp`
 
       const img = sharp(buf)
       const meta = await img.metadata()
@@ -594,7 +616,7 @@ export function registerIpcHandlers(): void {
       const versionedThumb = `${relPath}?v=${Date.now()}`
       updateAssetThumbAndDims(asset.id, versionedThumb, width, height)
       let dominantColors: string[] | undefined
-      if (isVideo) {
+      if (isVideo || isPdfLike || isHdri) {
         dominantColors = await extractDominantColors(outPath, 5)
         updateAssetDominantColors(asset.id, dominantColors)
       }
@@ -607,6 +629,76 @@ export function registerIpcHandlers(): void {
   )
 
   ipcMain.handle('assets:getMissingModelThumbs', () => getMissing3DModelThumbs())
+  ipcMain.handle('assets:getMissingPdfThumbs', () => getMissingPdfThumbs())
+  ipcMain.handle('assets:readOfficeContent', async (_e, id: number) => {
+    const asset = getAssetById(id)
+    if (!asset || !fs.existsSync(asset.filePath)) {
+      const kind = asset?.ext.toLowerCase() === '.xlsx' ? 'xlsx' : asset?.ext.toLowerCase() === '.pptx' ? 'pptx' : 'docx'
+      return { ok: false, kind, error: '文件不存在或已离线。' }
+    }
+    return readOfficeDocument(asset.filePath, asset.ext)
+  })
+  ipcMain.handle('assets:listArchiveEntries', async (_e, id: number) => {
+    const asset = getAssetById(id)
+    if (!asset || !fs.existsSync(asset.filePath)) {
+      return { ok: false, entries: [], totalFiles: 0, imageCount: 0, error: '文件不存在或已离线。' }
+    }
+    return listArchiveEntries(asset.filePath)
+  })
+  ipcMain.handle('assets:inspectImageMeta', async (_e, id: number) => {
+    const asset = getAssetById(id)
+    if (!asset || asset.mediaType !== 'image' || !fs.existsSync(asset.filePath)) {
+      return null
+    }
+    if (asset.extraMeta?.metaInspectedV2) {
+      if ((asset.extraMeta.aiMeta as { source?: string } | undefined)?.source === 'comfyui') {
+        const cleanedMeta: import('@shared/types').AssetExtraMeta = { ...asset.extraMeta }
+        delete cleanedMeta.aiMeta
+        const clearSnippet = Boolean(asset.textSnippet && asset.textSnippet.startsWith('ComfyUI'))
+        if (clearSnippet) {
+          getDb()
+            .prepare('UPDATE assets SET extra_meta = ?, text_snippet = NULL WHERE id = ?')
+            .run(JSON.stringify(cleanedMeta), asset.id)
+        } else {
+          getDb()
+            .prepare('UPDATE assets SET extra_meta = ? WHERE id = ?')
+            .run(JSON.stringify(cleanedMeta), asset.id)
+        }
+        return { extraMeta: cleanedMeta, textSnippet: clearSnippet ? null : asset.textSnippet }
+      }
+      return { extraMeta: asset.extraMeta, textSnippet: asset.textSnippet }
+    }
+    const lower = asset.ext.toLowerCase()
+    const canAi = lower === '.png' || lower === '.webp' || lower === '.jpg' || lower === '.jpeg' || lower === '.jfif'
+    const canExif =
+      lower === '.jpg' ||
+      lower === '.jpeg' ||
+      lower === '.jfif' ||
+      lower === '.webp' ||
+      lower === '.tif' ||
+      lower === '.tiff' ||
+      isRawImageExt(lower) ||
+      isHeicExt(lower)
+
+    const aiMeta = canAi ? await extractAiGenerationMeta(asset.filePath, lower).catch(() => null) : null
+    const exifRes = canExif ? await extractExifMeta(asset.filePath, lower).catch(() => ({ exif: null })) : { exif: null }
+    const patch: Partial<import('@shared/types').AssetExtraMeta> = { metaInspectedV2: true }
+    if (aiMeta) patch.aiMeta = aiMeta
+    if (exifRes.exif) patch.exif = exifRes.exif
+    mergeAssetExtraMeta(asset.id, patch)
+
+    const aiSnippet = buildAiSearchSnippet(aiMeta)
+    if (aiSnippet) {
+      getDb().prepare('UPDATE assets SET text_snippet = ? WHERE id = ?').run(aiSnippet, asset.id)
+    }
+    const merged: import('@shared/types').AssetExtraMeta = { ...(asset.extraMeta ?? {}), ...patch }
+    return { extraMeta: merged, textSnippet: aiSnippet ?? asset.textSnippet }
+  })
+  ipcMain.handle('assets:readRawAiWorkflow', async (_e, id: number) => {
+    const asset = getAssetById(id)
+    if (!asset || !fs.existsSync(asset.filePath)) return null
+    return readRawAiWorkflowText(asset.filePath, asset.ext)
+  })
 
   ipcMain.handle('assets:pickConvertOutputDir', async () => {
     const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
@@ -640,6 +732,61 @@ export function registerIpcHandlers(): void {
       broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
     }
     return publicResult
+  })
+
+  ipcMain.handle('assets:rotateImageSave', async (_e, opts: ImageRotateSaveOptions) => {
+    const res = await rotateImageAsset(opts)
+    if (res.ok) {
+      if (opts.mode === 'overwrite') {
+        await cleanupThumbsForAssetIds([opts.assetId])
+      }
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
+    }
+    return res
+  })
+
+  ipcMain.handle('assets:cropImage', async (_e, opts: ImageCropOptions) => {
+    const res = await cropImageAsset(opts)
+    if (res.ok) {
+      if (opts.mode === 'overwrite') {
+        await cleanupThumbsForAssetIds([opts.assetId])
+      }
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
+    }
+    return res
+  })
+
+  ipcMain.handle('assets:saveCollageImage', async (_e, req: CollageSaveRequest) => {
+    const match = /^data:image\/(?:png|jpeg);base64,(.+)$/i.exec(req.dataUrl || '')
+    if (!match) return { ok: false, error: '拼图数据无效' }
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const ext = req.format === 'jpg' ? 'jpg' : 'png'
+    const dateStr = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16)
+    const result = await dialog.showSaveDialog(win, {
+      title: '导出参考拼图',
+      defaultPath: req.defaultName || `prismvault-collage-${dateStr}.${ext}`,
+      filters: [{ name: ext === 'jpg' ? 'JPEG 图片' : 'PNG 图片', extensions: [ext] }]
+    })
+    if (result.canceled || !result.filePath) {
+      return { ok: false, error: 'cancelled' }
+    }
+    try {
+      const buf = Buffer.from(match[1], 'base64')
+      await fsp.writeFile(result.filePath, buf)
+      const indexed = await indexSavedCollageIfInsideRoot(result.filePath)
+      if (indexed) broadcast('event:assets-changed')
+      return { ok: true, filePath: result.filePath, indexed }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('assets:batchRename', async (_e, items: BatchRenameItem[]) => {
+    const res = await batchRenameAssets(items)
+    if (res.renamed > 0) {
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
+    }
+    return res
   })
 
   ipcMain.handle('assets:setFavorite', (_e, ids: number[], isFavorite: boolean) => {

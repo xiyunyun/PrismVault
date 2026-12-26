@@ -1,6 +1,6 @@
 {
   "name": "prismvault",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "PrismVault (棱镜匣) — Cross-drive zero-copy indexed media asset manager",
   "author": "Xiyun (熙云) <1619947679@qq.com>",
   "license": "MIT",
@@ -41,6 +41,7 @@
     "electron-builder": "^25.1.8",
     "electron-vite": "^3.1.0",
     "lucide-react": "^0.475.0",
+    "pdfjs-dist": "^6.5.438",
     "rcedit": "^5.0.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

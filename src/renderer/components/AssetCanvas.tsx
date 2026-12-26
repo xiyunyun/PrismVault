@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Columns2,
   Copy,
+  Edit3,
   Eraser,
   Eye,
   ExternalLink,
@@ -133,12 +134,14 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
     loadingMore,
     loadMoreAssets,
     selectAsset,
+    setSelectedIds,
     clearSelection,
     setPreviewAssetId,
     toggleFavorite,
     openCompare,
     openImageConvert,
     openImageResize,
+    openBatchRename,
     internalDragAssetIds,
     setInternalDragAssetIds,
     promptGroupDragDrop,
@@ -188,12 +191,14 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
       loadingMore: s.loadingMore,
       loadMoreAssets: s.loadMoreAssets,
       selectAsset: s.selectAsset,
+      setSelectedIds: s.setSelectedIds,
       clearSelection: s.clearSelection,
       setPreviewAssetId: s.setPreviewAssetId,
       toggleFavorite: s.toggleFavorite,
       openCompare: s.openCompare,
       openImageConvert: s.openImageConvert,
       openImageResize: s.openImageResize,
+      openBatchRename: s.openBatchRename,
       internalDragAssetIds: s.internalDragAssetIds,
       setInternalDragAssetIds: s.setInternalDragAssetIds,
       promptGroupDragDrop: s.promptGroupDragDrop,
@@ -217,6 +222,16 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
   const savedScrollTopRef = useRef(0)
   const scrollRafRef = useRef<number | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
+  const marqueeCleanupRef = useRef<(() => void) | null>(null)
+  const justFinishedMarqueeRef = useRef(false)
+  const layoutItemsRef = useRef<LayoutItem[]>([])
+  const topSectionHeightRef = useRef(0)
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
   const [viewport, setViewport] = useState({ width: 900, height: 700 })
   const [topSectionHeight, setTopSectionHeight] = useState(0)
   const [scrollTop, setScrollTop] = useState(0)
@@ -697,6 +712,150 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
     return result
   }, [layoutItems, maxItemHeight, scrollTop, topSectionHeight, viewport.height])
 
+  layoutItemsRef.current = layoutItems
+  topSectionHeightRef.current = topSectionHeight
+
+  useEffect(() => {
+    return () => {
+      marqueeCleanupRef.current?.()
+    }
+  }, [])
+
+  const handleCanvasMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      if (e.button !== 0 || assets.length === 0) return
+      const target = e.target as HTMLElement
+      if (target !== e.currentTarget && target.dataset.canvasBg !== 'true') return
+
+      const el = containerRef.current
+      if (!el) return
+      const startRect = el.getBoundingClientRect()
+      // Ignore vertical scrollbar track drags
+      if (e.clientX >= startRect.right - 14) return
+
+      marqueeCleanupRef.current?.()
+
+      const startX = Math.max(0, Math.min(el.clientWidth, e.clientX - startRect.left))
+      const startY = Math.max(0, Math.min(el.scrollHeight, e.clientY - startRect.top + el.scrollTop))
+      const additive = e.ctrlKey || e.metaKey || e.shiftKey
+      const baseIds = additive
+        ? new Set(useLibraryStore.getState().selectedIds)
+        : new Set<number>()
+
+      let latestClientX = e.clientX
+      let latestClientY = e.clientY
+      let active = false
+      let scrollRaf: number | null = null
+      let lastSelectionKey = ''
+
+      const updateMarquee = () => {
+        const rect = el.getBoundingClientRect()
+        const curX = Math.max(0, Math.min(el.clientWidth, latestClientX - rect.left))
+        const curY = Math.max(0, Math.min(el.scrollHeight, latestClientY - rect.top + el.scrollTop))
+        if (!active && Math.hypot(curX - startX, curY - startY) < 5) return
+
+        if (!active) {
+          active = true
+          document.body.style.userSelect = 'none'
+        }
+
+        const left = Math.min(startX, curX)
+        const top = Math.min(startY, curY)
+        const width = Math.abs(curX - startX)
+        const height = Math.abs(curY - startY)
+        setMarqueeBox({ left, top, width, height })
+
+        const offsetTop = topSectionHeightRef.current
+        const rx1 = left
+        const rx2 = left + width
+        const ry1 = top - offsetTop
+        const ry2 = top + height - offsetTop
+        const items = layoutItemsRef.current
+
+        const hitIds: number[] = []
+        if (additive && baseIds.size > 0) {
+          baseIds.forEach((id) => hitIds.push(id))
+        }
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i]
+          if (it.y > ry2) break
+          if (it.x < rx2 && it.x + it.width > rx1 && it.y < ry2 && it.y + it.height > ry1) {
+            if (!additive || !baseIds.has(it.asset.id)) {
+              hitIds.push(it.asset.id)
+            }
+          }
+        }
+        const key = hitIds.join(',')
+        if (key !== lastSelectionKey) {
+          lastSelectionKey = key
+          setSelectedIds(hitIds)
+        }
+      }
+
+      const stepAutoScroll = () => {
+        scrollRaf = null
+        if (!active) return
+        const rect = el.getBoundingClientRect()
+        const edge = 36
+        let delta = 0
+        if (latestClientY < rect.top + edge) {
+          const ratio = Math.min(1, (rect.top + edge - latestClientY) / edge)
+          delta = -Math.round(8 + ratio * 14)
+        } else if (latestClientY > rect.bottom - edge) {
+          const ratio = Math.min(1, (latestClientY - (rect.bottom - edge)) / edge)
+          delta = Math.round(8 + ratio * 14)
+        }
+        if (delta !== 0) {
+          const nextTop = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, el.scrollTop + delta))
+          if (nextTop !== el.scrollTop) {
+            el.scrollTop = nextTop
+            savedScrollTopRef.current = nextTop
+            setScrollTop(nextTop)
+            updateMarquee()
+          }
+          scrollRaf = requestAnimationFrame(stepAutoScroll)
+        }
+      }
+
+      const onMouseMove = (ev: MouseEvent) => {
+        latestClientX = ev.clientX
+        latestClientY = ev.clientY
+        updateMarquee()
+        if (active && scrollRaf == null) {
+          const rect = el.getBoundingClientRect()
+          if (latestClientY < rect.top + 36 || latestClientY > rect.bottom - 36) {
+            scrollRaf = requestAnimationFrame(stepAutoScroll)
+          }
+        }
+      }
+
+      const finish = () => {
+        if (scrollRaf != null) {
+          cancelAnimationFrame(scrollRaf)
+          scrollRaf = null
+        }
+        window.removeEventListener('mousemove', onMouseMove)
+        window.removeEventListener('mouseup', finish)
+        window.removeEventListener('blur', finish)
+        document.body.style.userSelect = ''
+        marqueeCleanupRef.current = null
+        setMarqueeBox(null)
+        if (active) {
+          justFinishedMarqueeRef.current = true
+          requestAnimationFrame(() => {
+            justFinishedMarqueeRef.current = false
+          })
+        }
+      }
+
+      marqueeCleanupRef.current = finish
+      window.addEventListener('mousemove', onMouseMove)
+      window.addEventListener('mouseup', finish)
+      window.addEventListener('blur', finish)
+    },
+    [assets.length, setSelectedIds]
+  )
+
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget
     const top = el.scrollTop
@@ -968,7 +1127,9 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
     <main
       ref={containerRef}
       onScroll={handleScroll}
+      onMouseDown={handleCanvasMouseDown}
       onClick={(e) => {
+        if (justFinishedMarqueeRef.current) return
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.canvasBg === 'true') {
           clearSelection()
         }
@@ -1195,6 +1356,21 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
       )}
 
       {/* Right-click Context Menu + Horizontal Cascading Group Submenus */}
+      {marqueeBox && (
+        <div
+          className="pointer-events-none absolute z-40 rounded border"
+          style={{
+            left: `${marqueeBox.left}px`,
+            top: `${marqueeBox.top}px`,
+            width: `${marqueeBox.width}px`,
+            height: `${marqueeBox.height}px`,
+            borderColor: 'var(--accent)',
+            backgroundColor: 'rgba(96, 205, 255, 0.16)',
+            boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.12)'
+          }}
+        />
+      )}
+
       {contextMenu &&
         createPortal(
           <div ref={contextMenuRef} onClick={(e) => e.stopPropagation()}>
@@ -1306,6 +1482,29 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
               >
                 <Copy className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
                 <span>复制文件路径</span>
+              </button>
+
+              <button
+                type="button"
+                onMouseEnter={scheduleCloseGroupMenu}
+                onClick={() => {
+                  const ids = getContextTargetIds(contextMenu.asset)
+                  setContextMenu(null)
+                  openBatchRename(ids)
+                }}
+                className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Edit3 className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                  <span>
+                    {contextTargetAssets.length > 1
+                      ? `批量重命名 (${contextTargetAssets.length})`
+                      : '重命名'}
+                  </span>
+                </span>
+                <span className="text-[0.68rem] font-mono" style={{ color: 'var(--text-muted)' }}>
+                  F2
+                </span>
               </button>
 
               {contextTargetAssets.length >= 2 &&

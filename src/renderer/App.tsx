@@ -35,6 +35,15 @@ const ImageConvertModal = React.lazy(() =>
 const ImageResizeModal = React.lazy(() =>
   import('./components/ImageResizeModal').then((m) => ({ default: m.ImageResizeModal }))
 )
+const BatchRenameModal = React.lazy(() =>
+  import('./components/BatchRenameModal').then((m) => ({ default: m.BatchRenameModal }))
+)
+const ImageCropModal = React.lazy(() =>
+  import('./components/ImageCropModal').then((m) => ({ default: m.ImageCropModal }))
+)
+const CollageModal = React.lazy(() =>
+  import('./components/CollageModal').then((m) => ({ default: m.CollageModal }))
+)
 const DuplicateFinderModal = React.lazy(() =>
   import('./components/DuplicateFinderModal').then((m) => ({ default: m.DuplicateFinderModal }))
 )
@@ -75,6 +84,13 @@ async function enqueueMissing3DThumbsLazily(): Promise<void> {
   modelThumbQueue.enqueueMany(missing)
 }
 
+async function enqueueMissingPdfThumbsLazily(): Promise<void> {
+  const missing = await window.api.assets.getMissingPdfThumbs()
+  if (missing.length === 0) return
+  const { pdfThumbQueue } = await import('./utils/pdfThumb')
+  pdfThumbQueue.enqueueMany(missing)
+}
+
 export const App: React.FC = () => {
   const {
     init,
@@ -97,6 +113,9 @@ export const App: React.FC = () => {
     whatsNewOpen,
     hasConvertAssets,
     hasResizeAssets,
+    hasRenameAssets,
+    hasCropAsset,
+    hasCollageAssets,
     backdropStyle,
     backdropMotion,
     customBgPath,
@@ -132,6 +151,9 @@ export const App: React.FC = () => {
       whatsNewOpen: s.whatsNewOpen,
       hasConvertAssets: s.convertAssetIds.length > 0,
       hasResizeAssets: s.resizeAssetIds.length > 0,
+      hasRenameAssets: s.renameAssetIds.length > 0,
+      hasCropAsset: s.cropAssetId != null,
+      hasCollageAssets: s.collageAssetIds.length > 0,
       backdropStyle: s.settings.backdropStyle,
       backdropMotion: s.settings.backdropMotion,
       customBgPath: s.settings.customBgPath,
@@ -258,6 +280,9 @@ export const App: React.FC = () => {
       setTimeout(() => {
         enqueueMissing3DThumbsLazily().catch(() => undefined)
       }, 600)
+      setTimeout(() => {
+        enqueueMissingPdfThumbsLazily().catch(() => undefined)
+      }, 950)
     })
 
     let refreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -286,6 +311,7 @@ export const App: React.FC = () => {
       if (modelThumbTimer) clearTimeout(modelThumbTimer)
       modelThumbTimer = setTimeout(() => {
         enqueueMissing3DThumbsLazily().catch(() => undefined)
+        enqueueMissingPdfThumbsLazily().catch(() => undefined)
       }, 800)
     }
     const scheduleRefresh = (fromEvent = false) => {
@@ -390,6 +416,9 @@ export const App: React.FC = () => {
         state.importConflictDialog != null ||
         state.convertAssetIds.length > 0 ||
         state.resizeAssetIds.length > 0 ||
+        state.renameAssetIds.length > 0 ||
+        state.cropAssetId != null ||
+        state.collageAssetIds.length > 0 ||
         state.updateModalOpen ||
         state.whatsNewOpen
 
@@ -465,7 +494,10 @@ export const App: React.FC = () => {
         return
       }
 
-      if ((e.code === 'Space' || e.key === 'Enter') && state.selectedIds.length === 1) {
+      if (e.key === 'F2' && state.selectedIds.length > 0) {
+        e.preventDefault()
+        state.openBatchRename(state.selectedIds)
+      } else if ((e.code === 'Space' || e.key === 'Enter') && state.selectedIds.length === 1) {
         e.preventDefault()
         state.setPreviewAssetId(state.selectedIds[0])
       } else if (e.key === 'Delete' && state.selectedIds.length > 0) {
@@ -799,6 +831,9 @@ export const App: React.FC = () => {
         {whatsNewOpen && <WhatsNewModal />}
         {hasConvertAssets && <ImageConvertModal />}
         {hasResizeAssets && <ImageResizeModal />}
+        {hasRenameAssets && <BatchRenameModal />}
+        {hasCropAsset && <ImageCropModal />}
+        {hasCollageAssets && <CollageModal />}
       </Suspense>
       <ConfirmDialog />
       <ClipboardSourceRemoveDialog />

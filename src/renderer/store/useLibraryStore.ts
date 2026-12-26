@@ -171,6 +171,9 @@ interface LibraryState {
   compareAssetIds: number[]
   convertAssetIds: number[]
   resizeAssetIds: number[]
+  renameAssetIds: number[]
+  cropAssetId: number | null
+  collageAssetIds: number[]
   duplicatesOpen: boolean
   internalDragAssetIds: number[]
   settingsOpen: boolean
@@ -247,6 +250,12 @@ interface LibraryState {
   closeImageConvert: () => void
   openImageResize: (ids: number[]) => void
   closeImageResize: () => void
+  openBatchRename: (ids: number[]) => void
+  closeBatchRename: () => void
+  openImageCrop: (assetId: number) => void
+  closeImageCrop: () => void
+  openCollage: (ids: number[]) => void
+  closeCollage: () => void
   openDuplicates: () => void
   closeDuplicates: () => void
   setInternalDragAssetIds: (ids: number[]) => void
@@ -281,6 +290,7 @@ interface LibraryState {
     }>
   ) => void
   updateAssetNoteLocal: (id: number, note: string) => void
+  patchAssetMeta: (id: number, extraMeta: Asset['extraMeta'], textSnippet?: string | null) => void
   setPlayingAudioId: (id: number | null) => void
   showToast: (text: string, tone?: 'info' | 'success' | 'error') => void
   confirm: (options: ConfirmDialogOptions) => Promise<boolean>
@@ -374,6 +384,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   compareAssetIds: [],
   convertAssetIds: [],
   resizeAssetIds: [],
+  renameAssetIds: [],
+  cropAssetId: null,
+  collageAssetIds: [],
   duplicatesOpen: false,
   internalDragAssetIds: [],
   settingsOpen: false,
@@ -970,6 +983,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   openImageResize: (ids) => set({ resizeAssetIds: ids }),
   closeImageResize: () => set({ resizeAssetIds: [] }),
 
+  openBatchRename: (ids) => set({ renameAssetIds: ids }),
+  closeBatchRename: () => set({ renameAssetIds: [] }),
+
+  openImageCrop: (assetId) => set({ cropAssetId: assetId }),
+  closeImageCrop: () => set({ cropAssetId: null }),
+
+  openCollage: (ids) => set({ collageAssetIds: Array.from(new Set(ids)).slice(0, 16) }),
+  closeCollage: () => set({ collageAssetIds: [] }),
+
   openDuplicates: () => set({ duplicatesOpen: true }),
   closeDuplicates: () => set({ duplicatesOpen: false }),
 
@@ -1073,6 +1095,24 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const idx = state.assets.findIndex((a) => a.id === id)
       if (idx === -1 || state.assets[idx].note === note) return state
       const updatedAsset = { ...state.assets[idx], note }
+      const nextAssets = state.assets.slice()
+      nextAssets[idx] = updatedAsset
+      const nextAssetById = new Map(state.assetById)
+      nextAssetById.set(id, updatedAsset)
+      return { assets: nextAssets, assetById: nextAssetById }
+    })
+  },
+
+  patchAssetMeta: (id, extraMeta, textSnippet) => {
+    set((state) => {
+      const idx = state.assets.findIndex((a) => a.id === id)
+      if (idx === -1) return state
+      const prev = state.assets[idx]
+      const updatedAsset = {
+        ...prev,
+        extraMeta,
+        textSnippet: textSnippet !== undefined ? textSnippet : prev.textSnippet
+      }
       const nextAssets = state.assets.slice()
       nextAssets[idx] = updatedAsset
       const nextAssetById = new Map(state.assetById)

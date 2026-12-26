@@ -12,9 +12,19 @@ import { extractDominantColors } from './colorExtractor'
 import { extractVideoFrame } from './ffmpeg'
 import { renderPsdToWebp } from './psd'
 import { renderCadToWebp } from './cad'
+import { extractEmbeddedPreviewJpeg } from './rawExif'
+import { renderTextureToWebp } from './textureDecoder'
+import { extractArchiveCoverBuffer, extractOfficeCoverBuffer } from './zipArchive'
 import {
+  isAiVectorExt,
+  isArchiveExt,
   isCadExt,
+  isHdriExt,
+  isHeicExt,
+  isOfficeExt,
   isPsdExt,
+  isRawImageExt,
+  isTgaExt,
   needsTranscodedImagePreview,
   stripThumbVersion,
   type MediaType
@@ -96,7 +106,16 @@ class ThumbnailQueue {
     if (isShuttingDown()) return
     if (this.queuedIds.has(job.assetId)) return
     const isSupportedCad = job.mediaType === 'model' && isCadExt(job.ext)
-    if (job.mediaType !== 'image' && job.mediaType !== 'video' && job.mediaType !== 'audio' && !isSupportedCad) return
+    const isSupportedDocOrZip = job.mediaType === 'text' && (isOfficeExt(job.ext) || isArchiveExt(job.ext))
+    if (
+      job.mediaType !== 'image' &&
+      job.mediaType !== 'video' &&
+      job.mediaType !== 'audio' &&
+      !isSupportedCad &&
+      !isSupportedDocOrZip
+    ) {
+      return
+    }
     this.queuedIds.add(job.assetId)
     this.queue.push(job)
     this.batchTotal++
@@ -144,10 +163,13 @@ class ThumbnailQueue {
           const hasThumbOnDisk = Boolean(cleanThumb && fs.existsSync(path.join(cacheDir, cleanThumb)))
           if (
             !hasThumbOnDisk &&
-            (item.mediaType === 'video' || needsTranscodedImagePreview(item.ext)) &&
-            fs.existsSync(item.filePath)
+            (item.mediaType === 'video' ||
+              needsTranscodedImagePreview(item.ext) ||
+              isAiVectorExt(item.ext) ||
+              isHdriExt(item.ext) ||
+              isArchiveExt(item.ext))
           ) {
-            // Leave dominant_colors NULL until thumbnailQueue generates its WebP thumbnail
+            // Leave dominant_colors NULL until thumbnailQueue / renderer generates its WebP thumbnail
             continue
           }
 
@@ -227,12 +249,82 @@ class ThumbnailQueue {
       if (res.meta) {
         mergeAssetExtraMeta(job.assetId, res.meta)
       }
+    } else if (isArchiveExt(job.ext)) {
+      const coverBuf = await extractArchiveCoverBuffer(job.filePath)
+      if (coverBuf && coverBuf.length >= 64) {
+        try {
+          const img = sharp(coverBuf, { failOn: 'none', pages: 1 })
+          const meta = await img.metadata()
+          width = meta.width ?? null
+          height = meta.height ?? null
+          await img
+            .rotate()
+            .resize({ width: 480, height: 720, fit: 'inside', withoutEnlargement: true })
+            .webp({ quality: 82 })
+            .toFile(outFile)
+          generated = fs.existsSync(outFile)
+        } catch {
+          generated = false
+        }
+      } else {
+        mergeAssetExtraMeta(job.assetId, { noArchiveCover: true })
+      }
+    } else if (isOfficeExt(job.ext)) {
+      const coverBuf = await extractOfficeCoverBuffer(job.filePath)
+      if (coverBuf && coverBuf.length >= 64) {
+        try {
+          const img = sharp(coverBuf, { failOn: 'none', pages: 1 })
+          const meta = await img.metadata()
+          width = meta.width ?? null
+          height = meta.height ?? null
+          await img
+            .rotate()
+            .resize({ width: 480, height: 720, fit: 'inside', withoutEnlargement: true })
+            .webp({ quality: 82 })
+            .toFile(outFile)
+          generated = fs.existsSync(outFile)
+        } catch {
+          generated = false
+        }
+      } else {
+        mergeAssetExtraMeta(job.assetId, { noArchiveCover: true })
+      }
     } else if (job.mediaType === 'image') {
-      if (isPsdExt(job.ext)) {
+      const lowerExt = job.ext.toLowerCase()
+      if (isAiVectorExt(lowerExt) || lowerExt === '.exr') {
+        return
+      }
+      if (isPsdExt(lowerExt)) {
         const res = await renderPsdToWebp(job.filePath, outFile, 480, 720, 82)
         generated = res.ok && fs.existsSync(outFile)
         width = res.width
         height = res.height
+      } else if (isTgaExt(lowerExt) || lowerExt === '.hdr') {
+        const res = await renderTextureToWebp(job.filePath, lowerExt, outFile, 480, 720, 82)
+        generated = res.ok && fs.existsSync(outFile)
+        width = res.width
+        height = res.height
+      } else if (isRawImageExt(lowerExt) || isHeicExt(lowerExt)) {
+        const jpgBuf = await extractEmbeddedPreviewJpeg(job.filePath, lowerExt)
+        if (jpgBuf && jpgBuf.length >= 128) {
+          try {
+            const img = sharp(jpgBuf, { failOn: 'none', pages: 1 })
+            const meta = await img.metadata()
+            width = meta.width ?? null
+            height = meta.height ?? null
+            if (meta.orientation && meta.orientation >= 5 && meta.orientation <= 8 && width && height) {
+              ;[width, height] = [height, width]
+            }
+            await img
+              .rotate()
+              .resize({ width: 480, height: 720, fit: 'inside', withoutEnlargement: true })
+              .webp({ quality: 82 })
+              .toFile(outFile)
+            generated = fs.existsSync(outFile)
+          } catch {
+            generated = false
+          }
+        }
       } else {
         try {
           const img = sharp(job.filePath, { failOn: 'none', pages: 1 })

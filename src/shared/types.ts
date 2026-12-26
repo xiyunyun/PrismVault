@@ -50,6 +50,92 @@ export interface AssetExtraMeta {
   cadBlockCount?: number
   cadLayers?: string[]
   cadHasEmbeddedPreview?: boolean
+  // PDF / AI / Font metadata
+  pageCount?: number
+  noPdfCover?: boolean
+  fontFamilyName?: string
+  fontSubfamilyName?: string
+  metaInspectedV2?: boolean
+  // AI Generation metadata (A1111 / NovelAI)
+  aiMeta?: AiGenerationMeta
+  // Camera EXIF metadata
+  exif?: ExifMeta
+  // Archive / Office metadata
+  archiveFileCount?: number
+  archiveImageCount?: number
+  noArchiveCover?: boolean
+  officeSlideCount?: number
+  officeSheetCount?: number
+}
+
+export interface AiGenerationMeta {
+  source: 'a1111' | 'novelai' | 'unknown'
+  prompt?: string
+  negativePrompt?: string
+  model?: string
+  modelHash?: string
+  loras?: string[]
+  steps?: string
+  cfgScale?: string
+  sampler?: string
+  scheduler?: string
+  seed?: string
+  size?: string
+  rawParameters?: string
+}
+
+export interface ExifMeta {
+  cameraMake?: string
+  cameraModel?: string
+  lensModel?: string
+  focalLength?: string
+  aperture?: string
+  shutterSpeed?: string
+  iso?: number
+  dateTaken?: string
+  exposureBias?: string
+  software?: string
+}
+
+export interface OfficeSheetData {
+  name: string
+  rows: string[][]
+  totalRows: number
+  truncated: boolean
+}
+
+export interface OfficeSlideData {
+  index: number
+  title: string
+  paragraphs: string[]
+}
+
+export interface OfficePreviewData {
+  ok: boolean
+  kind: 'docx' | 'xlsx' | 'pptx'
+  paragraphs?: Array<{ text: string; isHeading?: boolean }>
+  sheets?: OfficeSheetData[]
+  slides?: OfficeSlideData[]
+  truncated?: boolean
+  error?: string
+}
+
+export interface ArchiveEntryInfo {
+  index: number
+  path: string
+  name: string
+  size: number
+  compressedSize: number
+  isImage: boolean
+  ext: string
+}
+
+export interface ArchiveListResult {
+  ok: boolean
+  entries: ArchiveEntryInfo[]
+  totalFiles: number
+  imageCount: number
+  error?: string
 }
 
 export interface CadLayerInfo {
@@ -540,6 +626,54 @@ export interface TextContentResult {
   totalBytes: number
 }
 
+export interface ImageEditResult {
+  ok: boolean
+  filePath?: string
+  createdAssetId?: number
+  width?: number
+  height?: number
+  error?: string
+}
+
+export interface ImageRotateSaveOptions {
+  assetId: number
+  angle: 90 | 180 | 270
+  mode: 'overwrite' | 'save_as'
+}
+
+export interface ImageCropOptions {
+  assetId: number
+  left: number
+  top: number
+  width: number
+  height: number
+  mode: 'overwrite' | 'save_as'
+}
+
+export interface CollageSaveRequest {
+  dataUrl: string
+  format: 'png' | 'jpg'
+  defaultName?: string
+}
+
+export interface CollageSaveResult {
+  ok: boolean
+  filePath?: string
+  indexed?: boolean
+  error?: string
+}
+
+export interface BatchRenameItem {
+  assetId: number
+  newFileName: string
+}
+
+export interface BatchRenameResult {
+  renamed: number
+  skipped: number
+  failed: Array<{ assetId: number; fileName: string; error: string }>
+}
+
 export interface XiyunApi {
   sources: {
     list: () => Promise<SourceRoot[]>
@@ -580,8 +714,17 @@ export interface XiyunApi {
       extraMetaPatch?: Partial<AssetExtraMeta>
     ) => Promise<string | null>
     getMissingModelThumbs: () => Promise<MissingModelThumbItem[]>
+    getMissingPdfThumbs: () => Promise<MissingModelThumbItem[]>
+    readOfficeContent: (id: number) => Promise<OfficePreviewData>
+    listArchiveEntries: (id: number) => Promise<ArchiveListResult>
+    inspectImageMeta: (id: number) => Promise<{ extraMeta: AssetExtraMeta | null; textSnippet: string | null } | null>
+    readRawAiWorkflow: (id: number) => Promise<string | null>
     convertImages: (opts: ImageConvertOptions) => Promise<ImageConvertResult>
     resizeImages: (opts: ImageResizeOptions) => Promise<ImageResizeResult>
+    rotateImageSave: (opts: ImageRotateSaveOptions) => Promise<ImageEditResult>
+    cropImage: (opts: ImageCropOptions) => Promise<ImageEditResult>
+    saveCollageImage: (req: CollageSaveRequest) => Promise<CollageSaveResult>
+    batchRename: (items: BatchRenameItem[]) => Promise<BatchRenameResult>
     pickConvertOutputDir: () => Promise<string | null>
   }
   groups: {

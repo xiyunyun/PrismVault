@@ -4,6 +4,7 @@ importScripts('siteRules.js')
 const DEFAULT_SETTINGS = {
   port: 39876,
   dragDockEnabled: true,
+  autoDomainGroup: false,
   selectedGroupId: null,
   minSizeFilter: 120
 }
@@ -414,6 +415,7 @@ async function importSingleMedia(req) {
           sourceUrl: req.sourceUrl,
           pageTitle: req.pageTitle,
           groupId: targetGroupId,
+          autoDomainGroup: Boolean(settings.autoDomainGroup),
           note: req.note,
           silent
         },
@@ -453,6 +455,7 @@ async function importSingleMedia(req) {
           sourceUrl: req.sourceUrl,
           pageTitle: req.pageTitle,
           groupId: targetGroupId,
+          autoDomainGroup: Boolean(settings.autoDomainGroup),
           note: req.note,
           silent
         },
@@ -497,6 +500,7 @@ async function importSingleMedia(req) {
           sourceUrl: req.sourceUrl,
           pageTitle: req.pageTitle,
           groupId: targetGroupId,
+          autoDomainGroup: Boolean(settings.autoDomainGroup),
           isHls: upgraded.isHls,
           note: req.note,
           silent
@@ -518,6 +522,7 @@ async function importSingleMedia(req) {
                 sourceUrl: req.sourceUrl,
                 pageTitle: req.pageTitle,
                 groupId: targetGroupId,
+                autoDomainGroup: Boolean(settings.autoDomainGroup),
                 note: req.note,
                 silent
               },
@@ -550,6 +555,7 @@ async function importSingleMedia(req) {
           sourceUrl: req.sourceUrl,
           pageTitle: req.pageTitle,
           groupId: targetGroupId,
+          autoDomainGroup: Boolean(settings.autoDomainGroup),
           note: req.note,
           silent
         },
@@ -569,6 +575,7 @@ async function importSingleMedia(req) {
         sourceUrl: req.sourceUrl,
         pageTitle: req.pageTitle,
         groupId: targetGroupId,
+        autoDomainGroup: Boolean(settings.autoDomainGroup),
         note: req.note,
         silent
       },
@@ -708,7 +715,8 @@ async function captureVisibleTabAndImport(tab, groupId) {
         mimeType: 'image/png',
         sourceUrl: tab.url,
         pageTitle: tab.title,
-        groupId: targetGroupId
+        groupId: targetGroupId,
+        autoDomainGroup: Boolean(settings.autoDomainGroup)
       },
       settings.port
     )
@@ -754,7 +762,8 @@ async function captureRegionAndImport(tab, rect, groupId) {
         mimeType: 'image/png',
         sourceUrl: tab.url,
         pageTitle: tab.title,
-        groupId: targetGroupId
+        groupId: targetGroupId,
+        autoDomainGroup: Boolean(settings.autoDomainGroup)
       },
       settings.port
     )
@@ -1026,6 +1035,12 @@ async function rebuildContextMenus() {
       title: 'PrismVault：截取当前可见区域',
       contexts: ['page', 'selection', 'frame']
     })
+
+    chrome.contextMenus.create({
+      id: 'pv-clip-article',
+      title: 'PrismVault：采集整篇图文为 Markdown',
+      contexts: ['page', 'selection', 'frame']
+    })
   } catch {
     // ignore duplicate creation race
   } finally {
@@ -1054,6 +1069,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
   if (info.menuItemId === 'pv-capture-visible') {
     await captureVisibleTabAndImport(tab, undefined)
+    return
+  }
+
+  if (info.menuItemId === 'pv-clip-article') {
+    await extractAndClipArticle(tab, undefined)
     return
   }
 
@@ -1109,6 +1129,194 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
   }
 })
+
+async function extractAndClipArticle(tab, groupId) {
+  const settings = await getSettings()
+  const targetGroupId = groupId !== undefined ? groupId : settings.selectedGroupId
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        const selectors = [
+          'article',
+          '[role="main"]',
+          '.post-content',
+          '.article-content',
+          '.entry-content',
+          '.RichContent-inner',
+          '#js_content',
+          'main'
+        ]
+        let root = null
+        for (const sel of selectors) {
+          const el = document.querySelector(sel)
+          if (el && (el.innerText || '').trim().length > 120) {
+            root = el
+            break
+          }
+        }
+        if (!root) {
+          let best = document.body
+          let bestScore = 0
+          document.querySelectorAll('div, section').forEach((el) => {
+            const pLen = Array.from(el.querySelectorAll(':scope > p')).reduce(
+              (s, p) => s + (p.innerText || '').trim().length,
+              0
+            )
+            if (pLen > bestScore) {
+              bestScore = pLen
+              best = el
+            }
+          })
+          root = best
+        }
+
+        const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'NAV', 'FOOTER', 'ASIDE', 'SVG', 'IFRAME', 'FORM', 'BUTTON'])
+        const images = []
+        const seenImgs = new Set()
+
+        const absUrl = (raw) => {
+          if (!raw) return ''
+          try {
+            return new URL(raw, location.href).href
+          } catch {
+            return ''
+          }
+        }
+
+        const toMd = (node) => {
+          if (node.nodeType === Node.TEXT_NODE) {
+            return (node.nodeValue || '').replace(/\s+/g, ' ')
+          }
+          if (node.nodeType !== Node.ELEMENT_NODE) return ''
+          const el = node
+          if (SKIP_TAGS.has(el.tagName)) return ''
+          const tag = el.tagName
+
+          if (tag === 'BR') return '\n'
+          if (tag === 'HR') return '\n\n---\n\n'
+          if (tag === 'IMG') {
+            const rawSrc =
+              el.getAttribute('data-original') ||
+              el.getAttribute('data-actualsrc') ||
+              el.getAttribute('data-src') ||
+              el.currentSrc ||
+              el.getAttribute('src') ||
+              ''
+            const src = absUrl(rawSrc)
+            if (!src || !/^https?:\/\//i.test(src)) return ''
+            const nw = el.naturalWidth || Number(el.getAttribute('width')) || 0
+            const nh = el.naturalHeight || Number(el.getAttribute('height')) || 0
+            if (nw > 0 && nh > 0 && nw < 80 && nh < 80) return ''
+            const alt = (el.getAttribute('alt') || '').replace(/[\[\]\r\n]/g, ' ').trim()
+            if (!seenImgs.has(src) && images.length < 60) {
+              seenImgs.add(src)
+              images.push({ url: src, alt })
+            }
+            return `\n\n![${alt}](${src})\n\n`
+          }
+
+          if (tag === 'PRE') {
+            const code = el.textContent || ''
+            const langEl = el.querySelector('code')
+            const langMatch = langEl ? /language-([a-z0-9_+-]+)/i.exec(langEl.className || '') : null
+            const lang = langMatch ? langMatch[1] : ''
+            return `\n\n\`\`\`${lang}\n${code.replace(/\n+$/, '')}\n\`\`\`\n\n`
+          }
+
+          const inner = Array.from(el.childNodes).map(toMd).join('')
+          const trimmed = inner.trim()
+
+          if (/^H[1-6]$/.test(tag)) {
+            const lvl = Number(tag[1])
+            return trimmed ? `\n\n${'#'.repeat(lvl)} ${trimmed}\n\n` : ''
+          }
+          if (tag === 'P' || tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE' || tag === 'MAIN') {
+            return trimmed ? `\n\n${trimmed}\n\n` : ''
+          }
+          if (tag === 'BLOCKQUOTE') {
+            if (!trimmed) return ''
+            return `\n\n${trimmed.split('\n').map((l) => `> ${l}`).join('\n')}\n\n`
+          }
+          if (tag === 'STRONG' || tag === 'B') return trimmed ? `**${trimmed}**` : ''
+          if (tag === 'EM' || tag === 'I') return trimmed ? `*${trimmed}*` : ''
+          if (tag === 'CODE') return trimmed ? `\`${trimmed}\`` : ''
+          if (tag === 'A') {
+            const href = absUrl(el.getAttribute('href') || '')
+            if (href && /^https?:\/\//i.test(href) && trimmed) return `[${trimmed}](${href})`
+            return inner
+          }
+          if (tag === 'LI') {
+            return trimmed ? `- ${trimmed}\n` : ''
+          }
+          if (tag === 'UL' || tag === 'OL') {
+            return trimmed ? `\n\n${trimmed}\n\n` : ''
+          }
+          return inner
+        }
+
+        const rawMd = toMd(root)
+          .replace(/[ \t]+\n/g, '\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim()
+
+        const h1 = document.querySelector('h1')
+        const title = (h1 && h1.innerText.trim()) || document.title || '网页文章'
+        return {
+          title: title.slice(0, 120),
+          url: location.href,
+          markdown: rawMd,
+          images
+        }
+      }
+    })
+
+    const article = results?.[0]?.result
+    if (!article || !article.markdown) {
+      await notifyTabToast(tab.id, '未提取到文章正文内容', 'error')
+      return { ok: false, error: '未提取到文章正文内容' }
+    }
+
+    await notifyTabToast(tab.id, '正在保存文章与配图到 PrismVault...', 'loading')
+    const cookie = await getCookieHeaderForUrl(tab.url, tab.cookieStoreId)
+    const base = getApiBase(settings.port)
+    const resp = await fetchWithTimeout(
+      `${base}/api/import/article`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-PrismVault-Client': 'browser-extension/1.2.0'
+        },
+        body: JSON.stringify({
+          title: article.title,
+          url: article.url,
+          markdown: article.markdown,
+          images: article.images,
+          groupId: targetGroupId,
+          autoDomainGroup: Boolean(settings.autoDomainGroup),
+          referer: tab.url,
+          userAgent: navigator.userAgent,
+          cookie: cookie || undefined
+        })
+      },
+      180_000
+    )
+    const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))
+    if (data.ok) {
+      const imgTxt = data.downloadedImages > 0 ? `（含 ${data.downloadedImages} 张配图）` : ''
+      await notifyTabToast(tab.id, `已保存文章到 PrismVault${imgTxt}`, 'success')
+      fetchPrismVaultGroups().catch(() => undefined)
+    } else {
+      await notifyTabToast(tab.id, data.error || '采集文章失败', 'error')
+    }
+    return data
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '当前页面不支持文章采集'
+    await notifyTabToast(tab.id, msg, 'error')
+    return { ok: false, error: msg }
+  }
+}
 
 // ===================== Runtime Message Router =====================
 
@@ -1335,6 +1543,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return
         }
         sendResponse(await captureRegionAndImport(sender.tab, msg.rect, msg.groupId))
+        return
+      }
+      case 'PV_CLIP_ARTICLE': {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true })
+        if (!activeTab || !activeTab.id) {
+          sendResponse({ ok: false, error: '未找到当前标签页' })
+          return
+        }
+        sendResponse(await extractAndClipArticle(activeTab, msg.groupId))
         return
       }
       default:

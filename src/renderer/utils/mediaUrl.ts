@@ -1,7 +1,11 @@
 import type { GroupKind, GroupNode } from '@shared/types'
 
-export function getFileMediaUrl(assetId: number): string {
-  return `xiyun-media://file/${assetId}`
+export function getFileMediaUrl(assetId: number, version?: number): string {
+  return version != null ? `xiyun-media://file/${assetId}?v=${version}` : `xiyun-media://file/${assetId}`
+}
+
+export function getArchiveEntryMediaUrl(assetId: number, entryIndex: number): string {
+  return `xiyun-media://archive/${assetId}/${entryIndex}`
 }
 
 export function getCustomBgMediaUrl(customBgPath: string | null | undefined): string | null {

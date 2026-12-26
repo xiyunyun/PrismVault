@@ -10,10 +10,12 @@
   const inputPort = document.getElementById('input-port')
   const btnSavePort = document.getElementById('btn-save-port')
   const toggleDragDock = document.getElementById('toggle-drag-dock')
+  const toggleAutoDomainGroup = document.getElementById('toggle-auto-domain-group')
   const selectGroup = document.getElementById('select-group')
   const btnRefreshGroups = document.getElementById('btn-refresh-groups')
   const btnCaptureVisible = document.getElementById('btn-capture-visible')
   const btnCaptureRegion = document.getElementById('btn-capture-region')
+  const btnClipArticle = document.getElementById('btn-clip-article')
   const btnRescan = document.getElementById('btn-rescan')
   const toggleHideSmall = document.getElementById('toggle-hide-small')
   const hideSmallLabel = toggleHideSmall.closest('label')
@@ -434,6 +436,11 @@
     setStatus(toggleDragDock.checked ? '已开启网页拖拽归组条' : '已关闭网页拖拽归组条')
   })
 
+  toggleAutoDomainGroup.addEventListener('change', async () => {
+    await sendMsg({ type: 'PV_SAVE_SETTINGS', patch: { autoDomainGroup: toggleAutoDomainGroup.checked } })
+    setStatus(toggleAutoDomainGroup.checked ? '已开启按网站域名自动归组' : '已关闭按网站域名自动归组')
+  })
+
   selectGroup.addEventListener('change', async () => {
     await sendMsg({ type: 'PV_SAVE_SETTINGS', patch: { selectedGroupId: getSelectedGroupId() } })
   })
@@ -465,6 +472,23 @@
       window.close()
     } else {
       setStatus(res?.error || '当前页面不支持框选截图', 'error')
+    }
+  })
+
+  btnClipArticle.addEventListener('click', async () => {
+    if (!isOnline) {
+      setStatus('请先启动 PrismVault 软件', 'error')
+      return
+    }
+    btnClipArticle.disabled = true
+    setStatus('正在提取正文并下载配图...')
+    const res = await sendMsg({ type: 'PV_CLIP_ARTICLE', groupId: getSelectedGroupId() })
+    btnClipArticle.disabled = false
+    if (res && res.ok) {
+      const imgInfo = res.downloadedImages > 0 ? `（含 ${res.downloadedImages} 张本地配图）` : ''
+      setStatus(`已保存文章：${res.fileName || '网页文章'}${imgInfo}`, 'success')
+    } else {
+      setStatus(res?.error || '采集文章失败', 'error')
     }
   })
 
@@ -590,6 +614,7 @@
     if (settings) {
       inputPort.value = String(settings.port || 39876)
       toggleDragDock.checked = settings.dragDockEnabled !== false
+      toggleAutoDomainGroup.checked = Boolean(settings.autoDomainGroup)
       const parsedMin = Number(settings.minSizeFilter)
       if (Number.isFinite(parsedMin) && parsedMin > 0) {
         minSizeFilter = Math.round(parsedMin)

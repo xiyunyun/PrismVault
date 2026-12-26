@@ -13,10 +13,46 @@ export const MODEL_EXTS = new Set([
   ...CAD_EXTS
 ])
 
+export const FONT_EXTS = new Set([
+  '.ttf', '.otf', '.woff', '.woff2'
+])
+
+export const AI_VECTOR_EXTS = new Set([
+  '.ai'
+])
+
+export const HEIC_EXTS = new Set([
+  '.heic', '.heif'
+])
+
+export const RAW_IMAGE_EXTS = new Set([
+  '.cr2', '.cr3', '.nef', '.arw', '.dng', '.raf'
+])
+
+export const HDRI_EXTS = new Set([
+  '.hdr', '.exr'
+])
+
+export const TGA_EXTS = new Set([
+  '.tga'
+])
+
+export const OFFICE_EXTS = new Set([
+  '.docx', '.xlsx', '.pptx'
+])
+
+export const ARCHIVE_EXTS = new Set([
+  '.zip', '.cbz'
+])
+
 export const IMAGE_EXTS = new Set([
   '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp',
   '.svg', '.avif', '.ico', '.tiff', '.tif', '.jfif',
-  '.psd', '.psb'
+  '.psd', '.psb',
+  '.ai', '.heic', '.heif',
+  '.cr2', '.cr3', '.nef', '.arw', '.dng', '.raf',
+  '.tga', '.hdr', '.exr',
+  '.cbz'
 ])
 
 export const VIDEO_EXTS = new Set([
@@ -36,7 +72,10 @@ export const TEXT_EXTS = new Set([
   '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
   '.py', '.java', '.c', '.cpp', '.h', '.hpp', '.cs', '.go', '.rs',
   '.rb', '.php', '.sh', '.ps1', '.bat', '.sql', '.vue', '.svelte',
-  '.srt', '.vtt', '.ass', '.lrc'
+  '.srt', '.vtt', '.ass', '.lrc',
+  '.ttf', '.otf', '.woff', '.woff2',
+  '.docx', '.xlsx', '.pptx',
+  '.zip'
 ])
 
 export const MIME_MAP: Record<string, string> = {
@@ -55,6 +94,18 @@ export const MIME_MAP: Record<string, string> = {
   '.tif': 'image/tiff',
   '.psd': 'image/vnd.adobe.photoshop',
   '.psb': 'image/vnd.adobe.photoshop',
+  '.ai': 'application/pdf',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.cr2': 'image/x-raw',
+  '.cr3': 'image/x-raw',
+  '.nef': 'image/x-raw',
+  '.arw': 'image/x-raw',
+  '.dng': 'image/x-raw',
+  '.raf': 'image/x-raw',
+  '.tga': 'image/x-tga',
+  '.hdr': 'image/vnd.radiance',
+  '.exr': 'image/x-exr',
   // Videos
   '.mp4': 'video/mp4',
   '.m4v': 'video/mp4',
@@ -82,6 +133,15 @@ export const MIME_MAP: Record<string, string> = {
   '.aif': 'audio/aiff',
   // Docs / Text
   '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.zip': 'application/zip',
+  '.cbz': 'application/zip',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
   '.json': 'application/json',
   '.xml': 'application/xml',
   '.html': 'text/html',
@@ -146,9 +206,59 @@ export function isPsdExt(ext: string): boolean {
   return e === '.psd' || e === '.psb'
 }
 
+export function isFontExt(ext: string): boolean {
+  return FONT_EXTS.has(normalizeExt(ext))
+}
+
+export function isAiVectorExt(ext: string): boolean {
+  return AI_VECTOR_EXTS.has(normalizeExt(ext))
+}
+
+export function isPdfLikeExt(ext: string): boolean {
+  const e = normalizeExt(ext)
+  return e === '.pdf' || e === '.ai'
+}
+
+export function isHeicExt(ext: string): boolean {
+  return HEIC_EXTS.has(normalizeExt(ext))
+}
+
+export function isRawImageExt(ext: string): boolean {
+  return RAW_IMAGE_EXTS.has(normalizeExt(ext))
+}
+
+export function isHdriExt(ext: string): boolean {
+  return HDRI_EXTS.has(normalizeExt(ext))
+}
+
+export function isTgaExt(ext: string): boolean {
+  return TGA_EXTS.has(normalizeExt(ext))
+}
+
+export function isSpecialTextureExt(ext: string): boolean {
+  const e = normalizeExt(ext)
+  return e === '.hdr' || e === '.exr' || e === '.tga'
+}
+
+export function isOfficeExt(ext: string): boolean {
+  return OFFICE_EXTS.has(normalizeExt(ext))
+}
+
+export function isArchiveExt(ext: string): boolean {
+  return ARCHIVE_EXTS.has(normalizeExt(ext))
+}
+
 export function needsTranscodedImagePreview(ext: string): boolean {
   const e = normalizeExt(ext)
-  return e === '.psd' || e === '.psb' || e === '.tif' || e === '.tiff'
+  return (
+    e === '.psd' ||
+    e === '.psb' ||
+    e === '.tif' ||
+    e === '.tiff' ||
+    RAW_IMAGE_EXTS.has(e) ||
+    HEIC_EXTS.has(e) ||
+    TGA_EXTS.has(e)
+  )
 }
 
 export function isPdfExt(ext: string): boolean {
@@ -162,7 +272,13 @@ export function isMarkdownExt(ext: string): boolean {
 
 export function isReadableTextExt(ext: string): boolean {
   const e = normalizeExt(ext)
-  return TEXT_EXTS.has(e) && e !== '.pdf'
+  return (
+    TEXT_EXTS.has(e) &&
+    e !== '.pdf' &&
+    !FONT_EXTS.has(e) &&
+    !OFFICE_EXTS.has(e) &&
+    !ARCHIVE_EXTS.has(e)
+  )
 }
 
 export function stripThumbVersion(thumbPath: string | null | undefined): string {
@@ -271,7 +387,7 @@ export const MEDIA_TYPE_LABELS: Record<MediaType, string> = {
   image: '图片',
   video: '视频',
   audio: '音频',
-  text: '文本',
+  text: '文档 / 字体',
   model: '3D / CAD',
   other: '其他'
 }

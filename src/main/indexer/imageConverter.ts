@@ -11,12 +11,24 @@ import {
   setAssetsFavorite,
   updateAssetNote
 } from '../db/repositories'
-import { isPsdExt } from '@shared/mediaTypes'
+import {
+  isAiVectorExt,
+  isArchiveExt,
+  isHdriExt,
+  isHeicExt,
+  isPsdExt,
+  isRawImageExt,
+  isTgaExt
+} from '@shared/mediaTypes'
+import { computeFingerprint } from './fingerprint'
 import type {
   ImageConvertOptions,
   ImageConvertResult,
+  ImageCropOptions,
+  ImageEditResult,
   ImageResizeOptions,
-  ImageResizeResult
+  ImageResizeResult,
+  ImageRotateSaveOptions
 } from '@shared/types'
 import { invalidateMediaProtocolCache } from '../protocol'
 import { renderPsdToPngBuffer } from './psd'
@@ -528,4 +540,213 @@ export async function resizeImageAssets(opts: ImageResizeOptions): Promise<Inter
     trashedOriginals: trashedAssetIds.length,
     trashedAssetIds
   }
+}
+
+const DIRECT_EDIT_UNSUPPORTED_MSG = '暂不支持直接编辑 SVG / PSD / RAW / HEIC / HDRI / AI / 压缩包，请先转换为 PNG 或 JPG 后再操作'
+
+function canDirectlyEditRaster(ext: string): boolean {
+  const e = ext.toLowerCase()
+  if (
+    e === '.svg' ||
+    isPsdExt(e) ||
+    isRawImageExt(e) ||
+    isHeicExt(e) ||
+    isHdriExt(e) ||
+    isAiVectorExt(e) ||
+    isArchiveExt(e) ||
+    isTgaExt(e)
+  ) {
+    return false
+  }
+  return true
+}
+
+function encodeByExt(pipeline: sharp.Sharp, ext: string): sharp.Sharp {
+  const lower = ext.toLowerCase()
+  if (lower === '.jpg' || lower === '.jpeg' || lower === '.jfif') {
+    return pipeline.jpeg({ quality: 94, mozjpeg: true })
+  }
+  if (lower === '.png') {
+    return pipeline.png({ compressionLevel: 6 })
+  }
+  if (lower === '.webp') {
+    return pipeline.webp({ quality: 92 })
+  }
+  if (lower === '.avif') {
+    return pipeline.avif({ quality: 88 })
+  }
+  if (lower === '.tif' || lower === '.tiff') {
+    return pipeline.tiff({ compression: 'lzw' })
+  }
+  if (lower === '.gif') {
+    return pipeline.gif()
+  }
+  return pipeline.png({ compressionLevel: 6 })
+}
+
+export async function rotateImageAsset(opts: ImageRotateSaveOptions): Promise<ImageEditResult> {
+  const asset = getAssetById(opts.assetId)
+  if (!asset) return { ok: false, error: '未找到素材记录' }
+  if (asset.mediaType !== 'image') return { ok: false, error: '仅支持旋转图片文件' }
+  if (!canDirectlyEditRaster(asset.ext)) return { ok: false, error: DIRECT_EDIT_UNSUPPORTED_MSG }
+  if (!fs.existsSync(asset.filePath)) return { ok: false, error: '原文件不存在或已离线' }
+
+  const outDir = path.dirname(asset.filePath)
+  const parsed = path.parse(asset.fileName)
+  const reserved = new Set<string>()
+  const saveExt = ['.jpg', '.jpeg', '.jfif', '.png', '.webp', '.avif', '.tif', '.tiff', '.gif'].includes(
+    asset.ext.toLowerCase()
+  )
+    ? asset.ext
+    : '.png'
+  const outPath =
+    opts.mode === 'overwrite'
+      ? asset.filePath
+      : makeUniqueOutPath(outDir, `${parsed.name}_rot${opts.angle}`, saveExt, reserved)
+
+  const roots = new Set<number>([asset.rootId])
+  return watcherManager.withSuppressedRoots(roots, async () => {
+    const tmpPath = path.join(outDir, `.pv_edit_${Date.now()}_${Math.random().toString(16).slice(2)}${saveExt}`)
+    try {
+      const pipeline = encodeByExt(sharp(asset.filePath, { failOn: 'none', pages: 1 }).rotate().rotate(opts.angle), saveExt)
+      const info = await pipeline.toFile(tmpPath)
+
+      if (opts.mode === 'overwrite') {
+        try {
+          await fsp.rename(tmpPath, asset.filePath)
+        } catch {
+          await fsp.copyFile(tmpPath, asset.filePath)
+          await fsp.unlink(tmpPath).catch(() => undefined)
+        }
+        const stat = await fsp.stat(asset.filePath)
+        const mtimeMs = Math.floor(stat.mtimeMs)
+        const fp = await computeFingerprint(asset.filePath, stat.size)
+        const db = getDb()
+        db.prepare(
+          `UPDATE assets SET width = ?, height = ?, file_size = ?, modified_at = ?, fingerprint = ?, thumb_path = NULL WHERE id = ?`
+        ).run(info.width ?? null, info.height ?? null, stat.size, mtimeMs, fp, asset.id)
+        invalidateMediaProtocolCache()
+        thumbnailQueue.enqueue({
+          assetId: asset.id,
+          filePath: asset.filePath,
+          ext: asset.ext,
+          mediaType: asset.mediaType
+        })
+        return { ok: true, filePath: asset.filePath, width: info.width, height: info.height }
+      }
+
+      await fsp.rename(tmpPath, outPath)
+      await indexScanner.indexSingleFile(asset.rootId, outPath, undefined, { allowRelink: false })
+      const createdId = findAssetIdByPath(outPath)
+      if (createdId != null) {
+        if (asset.groupIds.length > 0) assignAssetsToGroups([createdId], asset.groupIds)
+        if (asset.note?.trim()) updateAssetNote(createdId, asset.note)
+        if (asset.isFavorite) setAssetsFavorite([createdId], true)
+      }
+      return {
+        ok: true,
+        filePath: outPath,
+        createdAssetId: createdId ?? undefined,
+        width: info.width,
+        height: info.height
+      }
+    } catch (err) {
+      await fsp.unlink(tmpPath).catch(() => undefined)
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+}
+
+export async function cropImageAsset(opts: ImageCropOptions): Promise<ImageEditResult> {
+  const asset = getAssetById(opts.assetId)
+  if (!asset) return { ok: false, error: '未找到素材记录' }
+  if (asset.mediaType !== 'image') return { ok: false, error: '仅支持裁剪图片文件' }
+  if (!canDirectlyEditRaster(asset.ext)) return { ok: false, error: DIRECT_EDIT_UNSUPPORTED_MSG }
+  if (!fs.existsSync(asset.filePath)) return { ok: false, error: '原文件不存在或已离线' }
+
+  const outDir = path.dirname(asset.filePath)
+  const parsed = path.parse(asset.fileName)
+  const reserved = new Set<string>()
+  const saveExt = ['.jpg', '.jpeg', '.jfif', '.png', '.webp', '.avif', '.tif', '.tiff', '.gif'].includes(
+    asset.ext.toLowerCase()
+  )
+    ? asset.ext
+    : '.png'
+  const outPath =
+    opts.mode === 'overwrite'
+      ? asset.filePath
+      : makeUniqueOutPath(outDir, `${parsed.name}_crop`, saveExt, reserved)
+
+  const roots = new Set<number>([asset.rootId])
+  return watcherManager.withSuppressedRoots(roots, async () => {
+    const tmpPath = path.join(outDir, `.pv_crop_${Date.now()}_${Math.random().toString(16).slice(2)}${saveExt}`)
+    try {
+      // Bake EXIF orientation first so extract coordinates match exactly what user sees on screen
+      const oriented = await sharp(asset.filePath, { failOn: 'none', pages: 1 })
+        .rotate()
+        .toBuffer({ resolveWithObject: true })
+      const maxW = oriented.info.width
+      const maxH = oriented.info.height
+      const left = Math.max(0, Math.min(maxW - 1, Math.round(opts.left)))
+      const top = Math.max(0, Math.min(maxH - 1, Math.round(opts.top)))
+      const width = Math.max(1, Math.min(maxW - left, Math.round(opts.width)))
+      const height = Math.max(1, Math.min(maxH - top, Math.round(opts.height)))
+
+      const info = await encodeByExt(
+        sharp(oriented.data).extract({ left, top, width, height }),
+        saveExt
+      ).toFile(tmpPath)
+
+      if (opts.mode === 'overwrite') {
+        try {
+          await fsp.rename(tmpPath, asset.filePath)
+        } catch {
+          await fsp.copyFile(tmpPath, asset.filePath)
+          await fsp.unlink(tmpPath).catch(() => undefined)
+        }
+        const stat = await fsp.stat(asset.filePath)
+        const mtimeMs = Math.floor(stat.mtimeMs)
+        const fp = await computeFingerprint(asset.filePath, stat.size)
+        const db = getDb()
+        db.prepare(
+          `UPDATE assets SET width = ?, height = ?, file_size = ?, modified_at = ?, fingerprint = ?, thumb_path = NULL WHERE id = ?`
+        ).run(info.width ?? width, info.height ?? height, stat.size, mtimeMs, fp, asset.id)
+        invalidateMediaProtocolCache()
+        thumbnailQueue.enqueue({
+          assetId: asset.id,
+          filePath: asset.filePath,
+          ext: asset.ext,
+          mediaType: asset.mediaType
+        })
+        return { ok: true, filePath: asset.filePath, width: info.width ?? width, height: info.height ?? height }
+      }
+
+      await fsp.rename(tmpPath, outPath)
+      await indexScanner.indexSingleFile(asset.rootId, outPath, undefined, { allowRelink: false })
+      const createdId = findAssetIdByPath(outPath)
+      if (createdId != null) {
+        if (asset.groupIds.length > 0) assignAssetsToGroups([createdId], asset.groupIds)
+        if (asset.note?.trim()) updateAssetNote(createdId, asset.note)
+        if (asset.isFavorite) setAssetsFavorite([createdId], true)
+      }
+      return {
+        ok: true,
+        filePath: outPath,
+        createdAssetId: createdId ?? undefined,
+        width: info.width ?? width,
+        height: info.height ?? height
+      }
+    } catch (err) {
+      await fsp.unlink(tmpPath).catch(() => undefined)
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+}
+
+export async function indexSavedCollageIfInsideRoot(filePath: string): Promise<boolean> {
+  const roots = listSourceRoots()
+  const rootId = findMatchingRootId(filePath, roots)
+  if (rootId == null) return false
+  await indexScanner.indexSingleFile(rootId, filePath, undefined, { allowRelink: false })
+  return true
 }

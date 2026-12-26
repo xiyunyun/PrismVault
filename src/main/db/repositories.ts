@@ -1907,9 +1907,13 @@ export function getAssetsMissingThumbs(): Array<{ id: number; filePath: string; 
       `SELECT id, file_path, ext, media_type FROM assets
        WHERE status = 'active'
        AND (
-         media_type IN ('image', 'video')
+         (media_type = 'image' AND LOWER(ext) NOT IN ('.ai', '.exr')
+           AND (LOWER(ext) != '.cbz' OR COALESCE(extra_meta, '') NOT LIKE '%"noArchiveCover":true%'))
+         OR media_type = 'video'
          OR (media_type = 'audio' AND COALESCE(extra_meta, '') NOT LIKE '%"noEmbeddedCover":true%')
          OR (media_type = 'model' AND LOWER(ext) IN ('.dwg', '.dxf'))
+         OR (media_type = 'text' AND LOWER(ext) IN ('.zip', '.docx', '.xlsx', '.pptx')
+           AND COALESCE(extra_meta, '') NOT LIKE '%"noArchiveCover":true%')
        )
        AND (thumb_path IS NULL OR thumb_path = '')`
     )
@@ -1919,6 +1923,26 @@ export function getAssetsMissingThumbs(): Array<{ id: number; filePath: string; 
     filePath: r.file_path,
     ext: r.ext,
     mediaType: r.media_type
+  }))
+}
+
+export function getMissingPdfThumbs(): Array<{ id: number; filePath: string; fileName: string; ext: string }> {
+  const db = getDb()
+  const rows = db
+    .prepare(
+      `SELECT id, file_path, file_name, ext FROM assets
+       WHERE status = 'active'
+       AND LOWER(ext) IN ('.pdf', '.ai')
+       AND (thumb_path IS NULL OR thumb_path = '')
+       AND COALESCE(extra_meta, '') NOT LIKE '%"noPdfCover":true%'
+       ORDER BY modified_at DESC`
+    )
+    .all() as Array<{ id: number; file_path: string; file_name: string; ext: string }>
+  return rows.map((r) => ({
+    id: Number(r.id),
+    filePath: r.file_path,
+    fileName: r.file_name,
+    ext: r.ext
   }))
 }
 

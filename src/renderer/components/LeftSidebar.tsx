@@ -78,7 +78,7 @@ const MEDIA_TYPE_ITEMS: Array<{
   { type: 'image', label: '图片', icon: ImageIcon, color: '#38bdf8' },
   { type: 'video', label: '视频', icon: Film, color: '#a78bfa' },
   { type: 'audio', label: '音频', icon: Music, color: '#34d399' },
-  { type: 'text', label: '文本', icon: FileText, color: '#fbbf24' },
+  { type: 'text', label: '文档 / 字体', icon: FileText, color: '#fbbf24' },
   { type: 'model', label: '3D / CAD', icon: Box, color: '#fb923c' },
   { type: 'other', label: '其他', icon: File, color: '#94a3b8' }
 ]

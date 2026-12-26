@@ -4,8 +4,11 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   Box,
+  Camera,
   Check,
+  Clock,
   Copy,
+  Crop,
   Edit3,
   Eraser,
   ExternalLink,
@@ -18,11 +21,13 @@ import {
   Heart,
   Info,
   Layers,
+  LayoutGrid,
   Music,
   Palette,
   Plus,
   RefreshCw,
   Scaling,
+  Sparkles,
   StickyNote,
   Tag,
   Trash2,
@@ -30,6 +35,14 @@ import {
 } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { SAFE_MARKDOWN_COMPONENTS } from '../utils/markdown'
+import type { Components } from 'react-markdown'
+import {
+  extractTimestampsFromNote,
+  formatTimestampTag,
+  getActiveMediaTime,
+  parseTimestampToSeconds,
+  requestMediaSeek
+} from '../utils/mediaPlaybackBus'
 import { flattenGroupTree, getFileMediaUrl, getThumbMediaUrl } from '../utils/mediaUrl'
 import { detectImageTransparency } from '../utils/imageAlpha'
 import {
@@ -37,6 +50,7 @@ import {
   formatDuration,
   formatFileSize,
   isCadExt,
+  isFontExt,
   MEDIA_TYPE_LABELS,
   needsTranscodedImagePreview
 } from '@shared/mediaTypes'
@@ -56,9 +70,13 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
     setPreviewAssetId,
     openImageConvert,
     openImageResize,
+    openImageCrop,
+    openCollage,
+    openBatchRename,
     toggleFavorite,
     setColorHex,
     updateAssetNoteLocal,
+    patchAssetMeta,
     refreshAll,
     showToast,
     confirm
@@ -72,9 +90,13 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
       setPreviewAssetId: s.setPreviewAssetId,
       openImageConvert: s.openImageConvert,
       openImageResize: s.openImageResize,
+      openImageCrop: s.openImageCrop,
+      openCollage: s.openCollage,
+      openBatchRename: s.openBatchRename,
       toggleFavorite: s.toggleFavorite,
       setColorHex: s.setColorHex,
       updateAssetNoteLocal: s.updateAssetNoteLocal,
+      patchAssetMeta: s.patchAssetMeta,
       refreshAll: s.refreshAll,
       showToast: s.showToast,
       confirm: s.confirm
@@ -101,6 +123,7 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
   const [groupPickerOpen, setGroupPickerOpen] = useState(false)
   const [batchNote, setBatchNote] = useState('')
   const [miniHasAlpha, setMiniHasAlpha] = useState(false)
+  const noteTextareaRef = useRef<HTMLTextAreaElement>(null)
 
   const activeAssetIdRef = useRef<number | null>(null)
   const pendingNoteRef = useRef<{ id: number; note: string } | null>(null)
@@ -129,6 +152,31 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
       setMiniHasAlpha(false)
     }
   }, [singleAsset?.id])
+
+  // On-demand AI generation (A1111 / NovelAI) & EXIF inspection for images indexed before v1.2.0
+  useEffect(() => {
+    if (!singleAsset || singleAsset.mediaType !== 'image' || singleAsset.status === 'missing') return
+    if (singleAsset.extraMeta?.metaInspectedV2) return
+    const lower = singleAsset.ext.toLowerCase()
+    const inspectable = new Set([
+      '.png', '.webp', '.jpg', '.jpeg', '.jfif',
+      '.tif', '.tiff', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.raf', '.heic', '.heif'
+    ])
+    if (!inspectable.has(lower)) return
+
+    let cancelled = false
+    window.api.assets
+      .inspectImageMeta(singleAsset.id)
+      .then((res) => {
+        if (!cancelled && res) {
+          patchAssetMeta(singleAsset.id, res.extraMeta, res.textSnippet)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [singleAsset?.id, singleAsset?.mediaType, singleAsset?.status, singleAsset?.ext, singleAsset?.extraMeta?.metaInspectedV2, patchAssetMeta])
 
   // Sync external note updates (e.g. duplicate merge or batch append) when user has no unsaved local edits
   useEffect(() => {
@@ -288,6 +336,14 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
             <div className="flex justify-between items-center">
               <span>移至回收站</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">Delete</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>空白处框选</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">拖拽左键</kbd>
+            </div>
+            <div className="flex justify-between items-center">
+              <span>重命名 / 批量改名</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-xs">F2</kbd>
             </div>
             <div className="flex justify-between items-center">
               <span>多选 / 连选</span>
@@ -468,8 +524,26 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
         </section>
 
         <section className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+          <button
+            type="button"
+            onClick={() => openBatchRename(ids)}
+            className="w-full h-9 rounded-md border text-xs font-medium flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
+            style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            <span>批量重命名 ({ids.length} 项)...</span>
+          </button>
           {selectedAssets.every((a) => a.mediaType === 'image') && (
             <>
+              <button
+                type="button"
+                onClick={() => openCollage(ids)}
+                className="w-full h-9 rounded-md border text-xs font-medium flex items-center justify-center gap-2 hover:bg-[var(--bg-hover)] cursor-pointer"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>多图拼参考图 ({Math.min(ids.length, 16)} 张)...</span>
+              </button>
               <button
                 type="button"
                 onClick={() => openImageConvert(ids)}
@@ -624,6 +698,19 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
   }
   if (asset.extraMeta?.layerCount != null && asset.extraMeta.layerCount > 0) {
     metaRows.push({ label: 'PSD 图层数', value: `${asset.extraMeta.layerCount} 层` })
+  }
+  if (asset.extraMeta?.pageCount != null && asset.extraMeta.pageCount > 0) {
+    metaRows.push({ label: '页数', value: `${asset.extraMeta.pageCount} 页` })
+  }
+  if (asset.extraMeta?.archiveFileCount != null) {
+    const imgs = asset.extraMeta.archiveImageCount ? `（含 ${asset.extraMeta.archiveImageCount} 张图）` : ''
+    metaRows.push({ label: '压缩包内容', value: `${asset.extraMeta.archiveFileCount} 个文件${imgs}` })
+  }
+  if (asset.extraMeta?.officeSlideCount != null) {
+    metaRows.push({ label: '幻灯片页数', value: `${asset.extraMeta.officeSlideCount} 页` })
+  }
+  if (asset.extraMeta?.officeSheetCount != null) {
+    metaRows.push({ label: '工作表数量', value: `${asset.extraMeta.officeSheetCount} 张` })
   }
   if (asset.duration != null) {
     metaRows.push({ label: '时长', value: formatDuration(asset.duration) })
@@ -822,8 +909,54 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
           </button>
         </div>
 
+        <button
+          type="button"
+          onClick={() => openBatchRename([asset.id])}
+          className="w-full h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-primary)'
+          }}
+          title="重命名此文件 (F2)"
+        >
+          <Edit3 className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+          <span>重命名 (F2)</span>
+        </button>
+
+        {isFontExt(asset.ext) && (
+          <button
+            type="button"
+            onClick={() => window.api.system.openExternal(asset.filePath)}
+            className="w-full h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--accent)'
+            }}
+            title="调用系统字体查看器预览或安装此字体"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>安装 / 用系统打开字体</span>
+          </button>
+        )}
+
         {asset.mediaType === 'image' && (
           <>
+            <button
+              type="button"
+              onClick={() => openImageCrop(asset.id)}
+              className="w-full h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--accent)'
+              }}
+              title="快速裁剪图片并另存为副本或覆盖保存"
+            >
+              <Crop className="w-3.5 h-3.5" />
+              <span>快速裁剪图片...</span>
+            </button>
             <button
               type="button"
               onClick={() => openImageConvert([asset.id])}
@@ -878,69 +1011,151 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
 
       {/* Markdown Note Section */}
       <div className="p-4 border-b space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <StickyNote className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-            <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <StickyNote className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span className="text-sm font-semibold shrink-0" style={{ color: 'var(--text-primary)' }}>
               文件备注
             </span>
             {saveState === 'saving' && (
-              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              <span className="text-xs shrink-0" style={{ color: 'var(--text-muted)' }}>
                 保存中...
               </span>
             )}
             {saveState === 'saved' && (
-              <span className="text-xs flex items-center gap-0.5" style={{ color: 'var(--success)' }}>
+              <span className="text-xs flex items-center gap-0.5 shrink-0" style={{ color: 'var(--success)' }}>
                 <Check className="w-3 h-3" />
                 已保存
               </span>
             )}
           </div>
 
-          <div
-            className="flex items-center p-0.5 rounded-md border text-xs"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-          >
-            <button
-              type="button"
-              onClick={() => setNoteMode('edit')}
-              className="px-2 h-6 rounded flex items-center gap-1 cursor-pointer"
-              style={{
-                backgroundColor: noteMode === 'edit' ? 'var(--accent-solid)' : 'transparent',
-                color: noteMode === 'edit' ? '#fff' : 'var(--text-secondary)'
-              }}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(asset.mediaType === 'video' || asset.mediaType === 'audio') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const cur = getActiveMediaTime(asset.id)
+                  if (cur == null) {
+                    showToast('请先打开预览播放此音视频，再插入当前时间点', 'info')
+                    return
+                  }
+                  const stamp = formatTimestampTag(cur)
+                  const ta = noteTextareaRef.current
+                  let next = draftNote
+                  if (noteMode === 'edit' && ta) {
+                    const start = ta.selectionStart ?? draftNote.length
+                    const end = ta.selectionEnd ?? draftNote.length
+                    const prefix = start > 0 && draftNote[start - 1] !== '\n' ? '\n' : ''
+                    const insert = `${prefix}${stamp} `
+                    next = `${draftNote.slice(0, start)}${insert}${draftNote.slice(end)}`
+                    handleNoteChange(next)
+                    requestAnimationFrame(() => {
+                      ta.focus()
+                      const pos = start + insert.length
+                      ta.setSelectionRange(pos, pos)
+                    })
+                  } else {
+                    const prefix = draftNote.trim() ? '\n' : ''
+                    next = `${draftNote}${prefix}${stamp} `
+                    setNoteMode('edit')
+                    handleNoteChange(next)
+                  }
+                  showToast(`已插入时间点 ${stamp}`, 'success')
+                }}
+                className="px-2 h-7 rounded-md border text-xs flex items-center gap-1 hover:bg-[var(--bg-hover)] cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--accent)'
+                }}
+                title="将当前播放进度插入到备注中（点击时间点可随时跳回）"
+              >
+                <Clock className="w-3 h-3" />
+                <span>时间点</span>
+              </button>
+            )}
+
+            <div
+              className="flex items-center p-0.5 rounded-md border text-xs"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
             >
-              <Edit3 className="w-3 h-3" />
-              编辑
-            </button>
-            <button
-              type="button"
-              onClick={() => setNoteMode('preview')}
-              className="px-2 h-6 rounded flex items-center gap-1 cursor-pointer"
-              style={{
-                backgroundColor: noteMode === 'preview' ? 'var(--accent-solid)' : 'transparent',
-                color: noteMode === 'preview' ? '#fff' : 'var(--text-secondary)'
-              }}
-            >
-              <Eye className="w-3 h-3" />
-              预览
-            </button>
+              <button
+                type="button"
+                onClick={() => setNoteMode('edit')}
+                className="px-2 h-6 rounded flex items-center gap-1 cursor-pointer"
+                style={{
+                  backgroundColor: noteMode === 'edit' ? 'var(--accent-solid)' : 'transparent',
+                  color: noteMode === 'edit' ? '#fff' : 'var(--text-secondary)'
+                }}
+              >
+                <Edit3 className="w-3 h-3" />
+                编辑
+              </button>
+              <button
+                type="button"
+                onClick={() => setNoteMode('preview')}
+                className="px-2 h-6 rounded flex items-center gap-1 cursor-pointer"
+                style={{
+                  backgroundColor: noteMode === 'preview' ? 'var(--accent-solid)' : 'transparent',
+                  color: noteMode === 'preview' ? '#fff' : 'var(--text-secondary)'
+                }}
+              >
+                <Eye className="w-3 h-3" />
+                预览
+              </button>
+            </div>
           </div>
         </div>
 
         {noteMode === 'edit' ? (
-          <textarea
-            value={draftNote}
-            onChange={(e) => handleNoteChange(e.target.value)}
-            rows={5}
-            placeholder="添加备注（支持 Markdown，自动保存）..."
-            className="w-full p-3 rounded-lg border text-sm leading-relaxed outline-none resize-y select-text focus:border-[var(--accent)]"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-primary)'
-            }}
-          />
+          <>
+            <textarea
+              ref={noteTextareaRef}
+              value={draftNote}
+              onChange={(e) => handleNoteChange(e.target.value)}
+              rows={5}
+              placeholder={
+                asset.mediaType === 'video' || asset.mediaType === 'audio'
+                  ? '添加备注（支持 Markdown 与 01:23 时间点跳转，自动保存）...'
+                  : '添加备注（支持 Markdown，自动保存）...'
+              }
+              className="w-full p-3 rounded-lg border text-sm leading-relaxed outline-none resize-y select-text focus:border-[var(--accent)]"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)'
+              }}
+            />
+            {(asset.mediaType === 'video' || asset.mediaType === 'audio') && (() => {
+              const stamps = extractTimestampsFromNote(draftNote)
+              if (stamps.length === 0) return null
+              return (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {stamps.map((st) => (
+                    <button
+                      key={st.seconds}
+                      type="button"
+                      onClick={() => {
+                        if (previewAssetId !== asset.id) setPreviewAssetId(asset.id)
+                        requestMediaSeek(asset.id, st.seconds)
+                      }}
+                      className="px-2 py-0.5 rounded-full border text-[11px] font-mono inline-flex items-center gap-1 hover:border-[var(--accent)] cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--accent)'
+                      }}
+                      title={st.snippet ? `跳转到 ${st.label}：${st.snippet}` : `跳转到 ${st.label}`}
+                    >
+                      <Clock className="w-2.5 h-2.5" />
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              )
+            })()}
+          </>
         ) : (
           <div
             onClick={() => {
@@ -954,7 +1169,59 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
           >
             {draftNote.trim() ? (
               <div className="markdown-body">
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={
+                    asset.mediaType === 'video' || asset.mediaType === 'audio'
+                      ? (() => {
+                          const linkifyTimestamps = (children: React.ReactNode): React.ReactNode =>
+                            React.Children.map(children, (child) => {
+                              if (typeof child !== 'string') return child
+                              const re = /(?<![\d:])((?:\d{1,2}:)?[0-5]?\d:[0-5]\d)(?![\d:])/g
+                              const parts: React.ReactNode[] = []
+                              let last = 0
+                              let m: RegExpExecArray | null
+                              while ((m = re.exec(child)) !== null) {
+                                const secs = parseTimestampToSeconds(m[1])
+                                if (secs == null) continue
+                                if (m.index > last) parts.push(child.slice(last, m.index))
+                                const label = m[1]
+                                parts.push(
+                                  <button
+                                    key={`${label}-${m.index}`}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      if (previewAssetId !== asset.id) setPreviewAssetId(asset.id)
+                                      requestMediaSeek(asset.id, secs)
+                                    }}
+                                    className="inline-flex items-center px-1.5 py-0 mx-0.5 rounded font-mono text-[0.9em] cursor-pointer hover:underline"
+                                    style={{
+                                      backgroundColor: 'var(--bg-active)',
+                                      color: 'var(--accent)'
+                                    }}
+                                    title={`跳转到 ${label}`}
+                                  >
+                                    {label}
+                                  </button>
+                                )
+                                last = m.index + label.length
+                              }
+                              if (parts.length === 0) return child
+                              if (last < child.length) parts.push(child.slice(last))
+                              return parts
+                            })
+                          const custom: Components = {
+                            ...SAFE_MARKDOWN_COMPONENTS,
+                            p: ({ children }) => <p>{linkifyTimestamps(children)}</p>,
+                            li: ({ children }) => <li>{linkifyTimestamps(children)}</li>,
+                            blockquote: ({ children }) => <blockquote>{linkifyTimestamps(children)}</blockquote>
+                          }
+                          return custom
+                        })()
+                      : SAFE_MARKDOWN_COMPONENTS
+                  }
+                >
                   {draftNote}
                 </ReactMarkdown>
               </div>
@@ -1086,6 +1353,194 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
             </div>
           ))}
         </div>
+
+        {/* AI Generation Parameters Panel (A1111 / NovelAI) */}
+        {asset.extraMeta?.aiMeta &&
+          (asset.extraMeta.aiMeta as { source?: string }).source !== 'comfyui' &&
+          (() => {
+          const ai = asset.extraMeta.aiMeta!
+          const sourceLabel =
+            ai.source === 'a1111'
+              ? 'SD / A1111'
+              : ai.source === 'novelai'
+                ? 'NovelAI'
+                : 'AI 绘图'
+          const copyText = async (label: string, text: string) => {
+            await window.api.system.copyPath(text)
+            showToast(`已复制${label}`, 'success')
+          }
+          const copyRawWorkflow = async () => {
+            try {
+              const raw = await window.api.assets.readRawAiWorkflow(asset.id)
+              if (!raw) {
+                showToast('未读取到原始参数数据', 'error')
+                return
+              }
+              await window.api.system.copyPath(raw)
+              showToast('已复制完整生成参数', 'success')
+            } catch {
+              showToast('复制完整参数失败', 'error')
+            }
+          }
+          const kvPairs = [
+            ai.model ? { k: '模型', v: ai.model } : null,
+            ai.steps ? { k: 'Steps', v: ai.steps } : null,
+            ai.cfgScale ? { k: 'CFG', v: ai.cfgScale } : null,
+            ai.sampler ? { k: '采样器', v: ai.sampler } : null,
+            ai.scheduler ? { k: '调度器', v: ai.scheduler } : null,
+            ai.seed ? { k: 'Seed', v: ai.seed } : null
+          ].filter(Boolean) as Array<{ k: string; v: string }>
+
+          return (
+            <div
+              className="rounded-lg border p-3 space-y-2.5 text-xs"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'rgba(168, 85, 247, 0.35)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                  AI 绘画生成参数
+                </span>
+                <span className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-purple-500/15 text-purple-300 shrink-0">
+                  {sourceLabel}
+                </span>
+              </div>
+
+              {ai.prompt && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-muted)' }}>正向提示词</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('正向提示词', ai.prompt!)}
+                      className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      <Copy className="w-3 h-3" />
+                      复制
+                    </button>
+                  </div>
+                  <div
+                    className="max-h-24 overflow-y-auto p-2 rounded border font-mono text-[11px] leading-relaxed break-words select-text"
+                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                  >
+                    {ai.prompt}
+                  </div>
+                </div>
+              )}
+
+              {ai.negativePrompt && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-muted)' }}>反向提示词</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('反向提示词', ai.negativePrompt!)}
+                      className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      <Copy className="w-3 h-3" />
+                      复制
+                    </button>
+                  </div>
+                  <div
+                    className="max-h-20 overflow-y-auto p-2 rounded border font-mono text-[11px] leading-relaxed break-words select-text"
+                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    {ai.negativePrompt}
+                  </div>
+                </div>
+              )}
+
+              {ai.loras && ai.loras.length > 0 && (
+                <div className="space-y-1">
+                  <div style={{ color: 'var(--text-muted)' }}>LoRA</div>
+                  <div className="flex flex-wrap gap-1">
+                    {ai.loras.map((l) => (
+                      <span
+                        key={l}
+                        className="px-1.5 py-0.5 rounded font-mono text-[11px] bg-purple-500/12 text-purple-300 break-all"
+                      >
+                        {l}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {kvPairs.length > 0 && (
+                <div className="space-y-1 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {kvPairs.map((pair) => (
+                    <div key={pair.k} className="flex items-start justify-between gap-2 text-[11px]">
+                      <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+                        {pair.k}
+                      </span>
+                      <span className="font-mono text-right break-all select-text" style={{ color: 'var(--text-primary)' }}>
+                        {pair.v}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void copyRawWorkflow()}
+                className="w-full h-7 rounded-md border text-[11px] font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--accent)'
+                }}
+              >
+                <Copy className="w-3 h-3" />
+                <span>复制完整参数</span>
+              </button>
+            </div>
+          )
+        })()}
+
+        {/* Camera EXIF Metadata Panel */}
+        {asset.extraMeta?.exif && (() => {
+          const ex = asset.extraMeta.exif!
+          const rows = [
+            ex.cameraMake || ex.cameraModel
+              ? { k: '相机', v: [ex.cameraMake, ex.cameraModel].filter(Boolean).join(' ') }
+              : null,
+            ex.lensModel ? { k: '镜头', v: ex.lensModel } : null,
+            ex.focalLength ? { k: '焦距', v: ex.focalLength } : null,
+            ex.aperture ? { k: '光圈', v: ex.aperture } : null,
+            ex.shutterSpeed ? { k: '快门', v: ex.shutterSpeed } : null,
+            ex.iso != null ? { k: 'ISO', v: String(ex.iso) } : null,
+            ex.exposureBias ? { k: '曝光补偿', v: ex.exposureBias } : null,
+            ex.dateTaken ? { k: '拍摄时间', v: ex.dateTaken } : null,
+            ex.software ? { k: '后期软件', v: ex.software } : null
+          ].filter(Boolean) as Array<{ k: string; v: string }>
+          if (rows.length === 0) return null
+          return (
+            <div
+              className="rounded-lg border p-3 space-y-2 text-xs"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                <Camera className="w-3.5 h-3.5 text-sky-400" />
+                相机 EXIF 信息
+              </div>
+              <div className="space-y-1.5">
+                {rows.map((r) => (
+                  <div key={r.k} className="flex items-start justify-between gap-2 text-[11px]">
+                    <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+                      {r.k}
+                    </span>
+                    <span className="font-mono text-right break-all select-text" style={{ color: 'var(--text-primary)' }}>
+                      {r.v}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )
+        })()}
 
         {asset.extraMeta?.layerNames && asset.extraMeta.layerNames.length > 0 && (
           <div className="pt-1">

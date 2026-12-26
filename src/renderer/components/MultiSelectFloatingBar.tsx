@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { Columns2, FolderPlus, Heart, Search, Trash2, X } from 'lucide-react'
+import { Columns2, Edit3, FolderPlus, Heart, LayoutGrid, Search, Trash2, X } from 'lucide-react'
 import { useLibraryStore } from '../store/useLibraryStore'
 import { flattenGroupTree } from '../utils/mediaUrl'
 
@@ -12,6 +12,8 @@ export const MultiSelectFloatingBar: React.FC = React.memo(() => {
     clearSelection,
     toggleFavorite,
     openCompare,
+    openCollage,
+    openBatchRename,
     refreshAll,
     showToast,
     confirm
@@ -23,6 +25,8 @@ export const MultiSelectFloatingBar: React.FC = React.memo(() => {
       clearSelection: s.clearSelection,
       toggleFavorite: s.toggleFavorite,
       openCompare: s.openCompare,
+      openCollage: s.openCollage,
+      openBatchRename: s.openBatchRename,
       refreshAll: s.refreshAll,
       showToast: s.showToast,
       confirm: s.confirm
@@ -42,6 +46,11 @@ export const MultiSelectFloatingBar: React.FC = React.memo(() => {
     }
     return out
   }, [selectedIds, assetById])
+
+  const allImages = useMemo(
+    () => selectedAssets.length >= 2 && selectedAssets.length <= 16 && selectedAssets.every((a) => a.mediaType === 'image'),
+    [selectedAssets]
+  )
 
   const canCompare = useMemo(() => {
     if (selectedAssets.length < 2 || selectedAssets.length > 16) return false
@@ -158,6 +167,30 @@ export const MultiSelectFloatingBar: React.FC = React.memo(() => {
           <span>对比</span>
         </button>
       )}
+
+      {allImages && (
+        <button
+          type="button"
+          onClick={() => openCollage(selectedAssets.map((a) => a.id))}
+          className="h-7 px-2.5 rounded-full text-xs font-medium flex items-center gap-1 hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap"
+          style={{ color: 'var(--text-primary)' }}
+          title="将选中的图片拼接为参考图"
+        >
+          <LayoutGrid className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+          <span>拼图</span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={() => openBatchRename(selectedIds)}
+        className="h-7 px-2.5 rounded-full text-xs font-medium flex items-center gap-1 hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap"
+        style={{ color: 'var(--text-primary)' }}
+        title="批量重命名所选素材 (F2)"
+      >
+        <Edit3 className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+        <span>重命名</span>
+      </button>
 
       <button
         type="button"

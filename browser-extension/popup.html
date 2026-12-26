@@ -39,6 +39,10 @@
           <span>网页拖拽图片弹出「快速归组条」</span>
           <input id="toggle-drag-dock" type="checkbox" checked />
         </label>
+        <label class="setting-toggle">
+          <span>未选分组时按网站域名自动归组</span>
+          <input id="toggle-auto-domain-group" type="checkbox" />
+        </label>
       </section>
 
       <!-- Target Group Picker -->
@@ -52,9 +56,10 @@
 
       <!-- Quick Capture Actions -->
       <section class="quick-actions">
-        <button id="btn-capture-visible" class="action-btn">📸 截取可见区</button>
-        <button id="btn-capture-region" class="action-btn">✂️ 框选截图</button>
-        <button id="btn-rescan" class="action-btn">🔍 重新嗅探</button>
+        <button id="btn-capture-visible" class="action-btn">📸 可见区</button>
+        <button id="btn-capture-region" class="action-btn">✂️ 框选</button>
+        <button id="btn-clip-article" class="action-btn" title="将当前网页正文与配图保存为本地 Markdown 文章">📄 存文章</button>
+        <button id="btn-rescan" class="action-btn">🔍 嗅探</button>
       </section>
 
       <!-- Filter Bar -->

@@ -6,8 +6,22 @@ import { protocol } from 'electron'
 import sharp from 'sharp'
 import { getThumbCacheDir } from './db'
 import { getAllSettings, getAssetRouteById, getSourceRootById } from './db/repositories'
-import { getMimeType, isPsdExt, needsTranscodedImagePreview, type MediaType } from '@shared/mediaTypes'
+import {
+  getMimeType,
+  isAiVectorExt,
+  isArchiveExt,
+  isHeicExt,
+  isMarkdownExt,
+  isPsdExt,
+  isRawImageExt,
+  isTgaExt,
+  needsTranscodedImagePreview,
+  type MediaType
+} from '@shared/mediaTypes'
 import { renderPsdToWebp } from './indexer/psd'
+import { extractEmbeddedPreviewJpeg } from './indexer/rawExif'
+import { renderTextureToWebp } from './indexer/textureDecoder'
+import { readArchiveEntryBuffer } from './indexer/zipArchive'
 
 export const MEDIA_SCHEME = 'xiyun-media'
 
@@ -164,6 +178,18 @@ async function ensureHighResPreview(assetId: number, filePath: string, ext: stri
       if (isPsdExt(ext)) {
         const res = await renderPsdToWebp(filePath, cachePath, 2560, 2560, 90, 'high')
         if (!res.ok || !(await statFileAsync(cachePath))) return null
+      } else if (isRawImageExt(ext) || isHeicExt(ext)) {
+        const jpgBuf = await extractEmbeddedPreviewJpeg(filePath, ext)
+        if (!jpgBuf || jpgBuf.length < 128) return null
+        await sharp(jpgBuf, { failOn: 'none', pages: 1 })
+          .rotate()
+          .resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 90 })
+          .toFile(cachePath)
+        if (!(await statFileAsync(cachePath))) return null
+      } else if (isTgaExt(ext)) {
+        const res = await renderTextureToWebp(filePath, ext, cachePath, 2560, 2560, 90)
+        if (!res.ok || !(await statFileAsync(cachePath))) return null
       } else {
         // TIFF / TIF high-res decode via sharp
         await sharp(filePath, { failOn: 'none', pages: 1 })
@@ -266,9 +292,35 @@ export function registerMediaProtocol(): void {
         if (!asset) {
           return new Response('Asset not found', { status: 404 })
         }
-        if (asset.mediaType !== 'model') {
+        const isMarkdownAsset = (a: CachedAssetRoute) => a.mediaType === 'text' && isMarkdownExt(a.ext)
+        if (asset.mediaType !== 'model' && !isMarkdownAsset(asset)) {
           return new Response('Forbidden', { status: 403 })
         }
+
+        if (isMarkdownAsset(asset)) {
+          const mdDir = path.dirname(path.resolve(asset.filePath))
+          const cleaned = rawParam.replace(/\\/g, '/').replace(/^\/+/, '')
+          const mdImgExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.svg'])
+          const candidate = path.resolve(mdDir, cleaned)
+          const candExt = path.extname(candidate).toLowerCase()
+          if (!cleaned || !isWithinDir(candidate, mdDir) || !mdImgExts.has(candExt)) {
+            return new Response('Forbidden', { status: 403 })
+          }
+          const st = await statFileAsync(candidate)
+          if (!st) {
+            return new Response('Markdown image not found', { status: 404 })
+          }
+          return new Response(createSafeFileStream(candidate), {
+            status: 200,
+            headers: {
+              'Content-Type': getMimeType(candExt),
+              'Content-Length': String(st.size),
+              'Cache-Control': 'no-cache',
+              'Access-Control-Allow-Origin': '*'
+            }
+          })
+        }
+
         let resolved = await resolveCompanionModelFile(asset.filePath, asset.rootId, rawParam)
         if (!resolved) {
           // Retry once bypassing cache in case file was recently moved/relinked
@@ -290,6 +342,38 @@ export function registerMediaProtocol(): void {
             'Content-Type': contentType,
             'Content-Length': String(resolved.stat.size),
             'Cache-Control': 'no-cache',
+            'Access-Control-Allow-Origin': '*'
+          }
+        })
+      }
+
+      if (host === 'archive') {
+        const segments = rawParam.split('/').filter(Boolean)
+        if (segments.length < 2) {
+          return new Response('Invalid archive entry path', { status: 400 })
+        }
+        const assetId = Number(segments[0])
+        const entryIndex = Number(segments[1])
+        if (!Number.isFinite(assetId) || !Number.isInteger(entryIndex) || entryIndex < 0) {
+          return new Response('Invalid archive parameters', { status: 400 })
+        }
+        let asset = getCachedAssetRoute(assetId)
+        if (!asset || !isArchiveExt(asset.ext)) {
+          asset = getCachedAssetRoute(assetId, true)
+        }
+        if (!asset || !isArchiveExt(asset.ext)) {
+          return new Response('Archive not found', { status: 404 })
+        }
+        const entry = await readArchiveEntryBuffer(asset.filePath, entryIndex)
+        if (!entry) {
+          return new Response('Archive entry not found', { status: 404 })
+        }
+        return new Response(new Uint8Array(entry.data), {
+          status: 200,
+          headers: {
+            'Content-Type': getMimeType(entry.ext),
+            'Content-Length': String(entry.data.length),
+            'Cache-Control': 'private, max-age=3600',
             'Access-Control-Allow-Origin': '*'
           }
         })
@@ -336,7 +420,9 @@ export function registerMediaProtocol(): void {
         }
 
         const total = stat.size
-        const contentType = asset.mimeType || 'application/octet-stream'
+        const contentType = isAiVectorExt(asset.ext)
+          ? 'application/pdf'
+          : asset.mimeType || 'application/octet-stream'
         const rangeHeader = request.headers.get('range')
 
         if (rangeHeader) {

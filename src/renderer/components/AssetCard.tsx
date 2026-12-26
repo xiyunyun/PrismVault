@@ -4,7 +4,9 @@ import {
   Box,
   EyeOff,
   File,
+  FileArchive,
   FileCode2,
+  FileSpreadsheet,
   FileText,
   Film,
   Heart,
@@ -12,18 +14,83 @@ import {
   Music,
   Pause,
   Play,
-  StickyNote
+  Presentation,
+  StickyNote,
+  Sun
 } from 'lucide-react'
 import type { Asset, GridFitMode, ViewMode } from '@shared/types'
 import {
   formatDuration,
   formatFileSize,
+  isAiVectorExt,
+  isArchiveExt,
   isCadExt,
+  isFontExt,
+  isHdriExt,
+  isHeicExt,
+  isOfficeExt,
   isPdfExt,
+  isPdfLikeExt,
   isPsdExt,
+  isRawImageExt,
+  isTgaExt,
   needsTranscodedImagePreview
 } from '@shared/mediaTypes'
 import { getFileMediaUrl, getThumbMediaUrl } from '../utils/mediaUrl'
+import { loadAssetFont } from '../utils/fontLoader'
+
+const FontCardSpecimen: React.FC<{ assetId: number; extBadge: string }> = React.memo(
+  ({ assetId, extBadge }) => {
+    const [family, setFamily] = useState<string | null>(null)
+
+    useEffect(() => {
+      let cancelled = false
+      loadAssetFont(assetId).then((f) => {
+        if (!cancelled && f) setFamily(f)
+      })
+      return () => {
+        cancelled = true
+      }
+    }, [assetId])
+
+    const cssFont = family ? `"${family}", var(--app-font-family)` : undefined
+
+    return (
+      <div
+        className="w-full h-full relative flex flex-col items-center justify-center p-3 gap-1.5 overflow-hidden select-none"
+        style={{
+          background:
+            'linear-gradient(145deg, rgba(251, 191, 36, 0.12) 0%, rgba(148, 163, 184, 0.08) 100%)'
+        }}
+      >
+        <div
+          className="text-4xl leading-none font-normal"
+          style={{ fontFamily: cssFont, color: 'var(--text-primary)' }}
+        >
+          Aa
+        </div>
+        <div
+          className="text-sm leading-snug text-center truncate max-w-full"
+          style={{ fontFamily: cssFont, color: 'var(--text-secondary)' }}
+        >
+          棱镜匣 123
+        </div>
+        <span
+          className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider"
+          style={{
+            backgroundColor: 'rgba(245, 158, 11, 0.18)',
+            color: '#fbbf24',
+            border: '1px solid rgba(251, 191, 36, 0.35)'
+          }}
+        >
+          {extBadge}
+        </span>
+      </div>
+    )
+  }
+)
+
+FontCardSpecimen.displayName = 'FontCardSpecimen'
 
 interface AssetCardProps {
   asset: Asset
@@ -111,8 +178,130 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
 
     const renderMediaPreview = () => {
       if (asset.mediaType === 'image') {
+        if (isArchiveExt(asset.ext)) {
+          const count = asset.extraMeta?.archiveImageCount ?? asset.extraMeta?.archiveFileCount
+          return (
+            <div
+              className="w-full h-full relative flex flex-col items-center justify-center gap-2 overflow-hidden"
+              style={{
+                background: 'linear-gradient(145deg, rgba(168, 85, 247, 0.16) 0%, rgba(30, 27, 75, 0.45) 100%)'
+              }}
+            >
+              {thumbUrl && !imgError ? (
+                <img
+                  src={thumbUrl}
+                  alt={asset.fileName}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  onError={() => setImgError(true)}
+                  className={`w-full h-full ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
+                />
+              ) : (
+                <>
+                  <FileArchive className="w-10 h-10 text-purple-300 opacity-85" />
+                  <span className="text-xs font-mono opacity-80" style={{ color: 'var(--text-secondary)' }}>
+                    漫画归档
+                  </span>
+                </>
+              )}
+              <span
+                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
+                style={{
+                  backgroundColor: '#2e1065',
+                  color: '#d8b4fe',
+                  border: '1px solid rgba(192,132,252,0.45)'
+                }}
+              >
+                {extBadge}{count ? ` · ${count}` : ''}
+              </span>
+            </div>
+          )
+        }
+        if (isHdriExt(asset.ext)) {
+          return (
+            <div
+              className="w-full h-full relative flex flex-col items-center justify-center gap-2 overflow-hidden"
+              style={{
+                background: 'linear-gradient(145deg, rgba(251, 191, 36, 0.18) 0%, rgba(15, 23, 42, 0.65) 100%)'
+              }}
+            >
+              {thumbUrl && !imgError ? (
+                <img
+                  src={thumbUrl}
+                  alt={asset.fileName}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  onError={() => setImgError(true)}
+                  className={`w-full h-full ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
+                />
+              ) : (
+                <>
+                  <Sun className="w-10 h-10 text-amber-300 opacity-85" />
+                  <span className="text-xs font-mono opacity-80" style={{ color: 'var(--text-secondary)' }}>
+                    全景环境光贴图
+                  </span>
+                </>
+              )}
+              <span
+                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
+                style={{
+                  backgroundColor: '#451a03',
+                  color: '#fcd34d',
+                  border: '1px solid rgba(252,211,77,0.45)'
+                }}
+              >
+                {extBadge}
+              </span>
+            </div>
+          )
+        }
+        if (isAiVectorExt(asset.ext)) {
+          return (
+            <div
+              className="w-full h-full relative flex flex-col items-center justify-center gap-2"
+              style={{
+                background:
+                  'linear-gradient(145deg, rgba(255, 154, 0, 0.16) 0%, rgba(51, 20, 0, 0.5) 100%)'
+              }}
+            >
+              {thumbUrl && !imgError ? (
+                <img
+                  src={thumbUrl}
+                  alt={asset.fileName}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  onError={() => setImgError(true)}
+                  className={`w-full h-full bg-white ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
+                />
+              ) : (
+                <>
+                  <Layers className="w-9 h-9 opacity-85" style={{ color: '#ff9a00' }} />
+                  <span className="text-xs font-mono opacity-80" style={{ color: 'var(--text-secondary)' }}>
+                    AI 矢量稿
+                  </span>
+                </>
+              )}
+              <span
+                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
+                style={{
+                  backgroundColor: '#330000',
+                  color: '#ff9a00',
+                  border: '1px solid rgba(255,154,0,0.45)'
+                }}
+              >
+                AI
+              </span>
+            </div>
+          )
+        }
         const isPsd = isPsdExt(asset.ext)
-        // Avoid triggering concurrent 2560px full-file PSD/TIFF transcoding on grid cards before thumbnailQueue finishes
+        const isRaw = isRawImageExt(asset.ext)
+        const isHeic = isHeicExt(asset.ext)
+        const isTga = isTgaExt(asset.ext)
+        // Avoid triggering concurrent 2560px full-file PSD/TIFF/RAW/HEIC/TGA transcoding on grid cards before thumbnailQueue finishes
         if (!thumbUrl && needsTranscodedImagePreview(asset.ext)) {
           return (
             <div
@@ -120,17 +309,28 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
               style={{
                 background: isPsd
                   ? 'linear-gradient(145deg, rgba(49, 168, 255, 0.16) 0%, rgba(0, 30, 54, 0.55) 100%)'
-                  : 'linear-gradient(145deg, rgba(56, 189, 248, 0.14) 0%, rgba(30, 41, 59, 0.45) 100%)'
+                  : isRaw
+                    ? 'linear-gradient(145deg, rgba(244, 63, 94, 0.14) 0%, rgba(30, 41, 59, 0.48) 100%)'
+                    : 'linear-gradient(145deg, rgba(56, 189, 248, 0.14) 0%, rgba(30, 41, 59, 0.45) 100%)'
               }}
             >
-              <Layers className="w-9 h-9 opacity-80" style={{ color: isPsd ? '#31a8ff' : 'var(--accent)' }} />
+              <Layers
+                className="w-9 h-9 opacity-80"
+                style={{ color: isPsd ? '#31a8ff' : isRaw ? '#fb7185' : 'var(--accent)' }}
+              />
               <span className="text-xs font-mono opacity-80" style={{ color: 'var(--text-secondary)' }}>
-                {extBadge} 设计稿
+                {isRaw ? `${extBadge} RAW 底片` : isHeic ? `${extBadge} 照片` : isTga ? `${extBadge} 贴图` : `${extBadge} 设计稿`}
               </span>
-              {isPsd && (
+              {(isPsd || isRaw || isHeic || isTga) && (
                 <span
                   className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
-                  style={{ backgroundColor: '#001e36', color: '#31a8ff', border: '1px solid rgba(49,168,255,0.45)' }}
+                  style={
+                    isPsd
+                      ? { backgroundColor: '#001e36', color: '#31a8ff', border: '1px solid rgba(49,168,255,0.45)' }
+                      : isRaw
+                        ? { backgroundColor: '#3b0a1a', color: '#fb7185', border: '1px solid rgba(251,113,133,0.45)' }
+                        : { backgroundColor: '#0c2340', color: '#7dd3fc', border: '1px solid rgba(125,211,252,0.4)' }
+                  }
                 >
                   {extBadge}
                 </span>
@@ -168,6 +368,22 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
                 style={{ backgroundColor: '#001e36', color: '#31a8ff', border: '1px solid rgba(49,168,255,0.45)' }}
               >
                 {extBadge}
+              </span>
+            )}
+            {!isPsd && isRaw && (
+              <span
+                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
+                style={{ backgroundColor: '#3b0a1a', color: '#fb7185', border: '1px solid rgba(251,113,133,0.45)' }}
+              >
+                RAW
+              </span>
+            )}
+            {!isPsd && !isRaw && asset.extraMeta?.aiMeta && (asset.extraMeta.aiMeta as { source?: string }).source !== 'comfyui' && (
+              <span
+                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
+                style={{ backgroundColor: 'rgba(67, 20, 125, 0.88)', color: '#e9d5ff', border: '1px solid rgba(192,132,252,0.5)' }}
+              >
+                AI
               </span>
             )}
           </div>
@@ -298,19 +514,137 @@ export const AssetCard: React.FC<AssetCardProps> = React.memo(
       }
 
       if (asset.mediaType === 'text') {
-        const pdf = isPdfExt(asset.ext)
+        if (isFontExt(asset.ext)) {
+          return <FontCardSpecimen assetId={asset.id} extBadge={extBadge} />
+        }
+        if (isArchiveExt(asset.ext)) {
+          const count = asset.extraMeta?.archiveFileCount
+          return (
+            <div
+              className="w-full h-full relative flex flex-col items-center justify-center gap-2 overflow-hidden"
+              style={{
+                background: 'linear-gradient(145deg, rgba(168, 85, 247, 0.14) 0%, rgba(30, 41, 59, 0.35) 100%)'
+              }}
+            >
+              {thumbUrl && !imgError ? (
+                <img
+                  src={thumbUrl}
+                  alt={asset.fileName}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  onError={() => setImgError(true)}
+                  className={`w-full h-full ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
+                />
+              ) : (
+                <>
+                  <FileArchive className="w-10 h-10 text-purple-400 opacity-85" />
+                  <span className="text-xs font-mono opacity-80" style={{ color: 'var(--text-secondary)' }}>
+                    {count != null ? `${count} 个文件` : '压缩包'}
+                  </span>
+                </>
+              )}
+              <span
+                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
+                style={{
+                  backgroundColor: '#2e1065',
+                  color: '#d8b4fe',
+                  border: '1px solid rgba(192,132,252,0.45)'
+                }}
+              >
+                {extBadge}{count != null ? ` · ${count}` : ''}
+              </span>
+            </div>
+          )
+        }
+        if (isOfficeExt(asset.ext)) {
+          const lower = asset.ext.toLowerCase()
+          const bg =
+            lower === '.xlsx'
+              ? 'linear-gradient(145deg, rgba(16, 185, 129, 0.14) 0%, rgba(6, 78, 59, 0.32) 100%)'
+              : lower === '.pptx'
+                ? 'linear-gradient(145deg, rgba(249, 115, 22, 0.15) 0%, rgba(124, 45, 18, 0.3) 100%)'
+                : 'linear-gradient(145deg, rgba(59, 130, 246, 0.15) 0%, rgba(30, 58, 138, 0.32) 100%)'
+          const badgeStyle =
+            lower === '.xlsx'
+              ? { backgroundColor: '#064e3b', color: '#6ee7b7', border: '1px solid rgba(110,231,183,0.45)' }
+              : lower === '.pptx'
+                ? { backgroundColor: '#431407', color: '#fdba74', border: '1px solid rgba(253,186,116,0.45)' }
+                : { backgroundColor: '#172554', color: '#93c5fd', border: '1px solid rgba(147,197,253,0.45)' }
+          const OfficeIcon = lower === '.xlsx' ? FileSpreadsheet : lower === '.pptx' ? Presentation : FileText
+          return (
+            <div className="w-full h-full relative flex flex-col items-center justify-center p-3 gap-2 overflow-hidden" style={{ background: bg }}>
+              {thumbUrl && !imgError ? (
+                <img
+                  src={thumbUrl}
+                  alt={asset.fileName}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  onError={() => setImgError(true)}
+                  className={`w-full h-full bg-white ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
+                />
+              ) : (
+                <>
+                  <OfficeIcon className="w-10 h-10 opacity-85" style={{ color: badgeStyle.color }} />
+                  {asset.textSnippet && (
+                    <div
+                      className="text-[11px] leading-snug text-center line-clamp-2 opacity-80 px-1"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {asset.textSnippet}
+                    </div>
+                  )}
+                </>
+              )}
+              <span
+                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
+                style={badgeStyle}
+              >
+                {extBadge}
+              </span>
+            </div>
+          )
+        }
+        const pdf = isPdfExt(asset.ext) || isPdfLikeExt(asset.ext)
         if (pdf) {
           return (
             <div
-              className="w-full h-full relative flex flex-col items-center justify-center gap-2 p-3"
+              className="w-full h-full relative flex flex-col items-center justify-center gap-2 overflow-hidden"
               style={{
                 background: 'linear-gradient(145deg, rgba(239, 68, 68, 0.14) 0%, rgba(245, 158, 11, 0.10) 100%)'
               }}
             >
-              <FileText className="w-11 h-11 text-rose-400" />
-              <span className="px-2.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-xs font-semibold tracking-wide">
-                PDF 文档
-              </span>
+              {thumbUrl && !imgError ? (
+                <img
+                  src={thumbUrl}
+                  alt={asset.fileName}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  onError={() => setImgError(true)}
+                  className={`w-full h-full bg-white ${imgFitClass} transition-transform duration-200 group-hover:scale-[1.02]`}
+                />
+              ) : (
+                <>
+                  <FileText className="w-11 h-11 text-rose-400" />
+                  <span className="px-2.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-xs font-semibold tracking-wide">
+                    PDF 文档
+                  </span>
+                </>
+              )}
+              {thumbUrl && !imgError && (
+                <span
+                  className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-xs font-bold tracking-wider shadow"
+                  style={{
+                    backgroundColor: '#3b0a0a',
+                    color: '#fb7185',
+                    border: '1px solid rgba(251,113,133,0.45)'
+                  }}
+                >
+                  PDF
+                </span>
+              )}
             </div>
           )
         }

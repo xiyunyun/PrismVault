@@ -32,8 +32,17 @@ const api: XiyunApi = {
     saveRenderedThumb: (id, pngDataUrl, extraMetaPatch) =>
       ipcRenderer.invoke('assets:saveRenderedThumb', id, pngDataUrl, extraMetaPatch),
     getMissingModelThumbs: () => ipcRenderer.invoke('assets:getMissingModelThumbs'),
+    getMissingPdfThumbs: () => ipcRenderer.invoke('assets:getMissingPdfThumbs'),
+    readOfficeContent: (id) => ipcRenderer.invoke('assets:readOfficeContent', id),
+    listArchiveEntries: (id) => ipcRenderer.invoke('assets:listArchiveEntries', id),
+    inspectImageMeta: (id) => ipcRenderer.invoke('assets:inspectImageMeta', id),
+    readRawAiWorkflow: (id) => ipcRenderer.invoke('assets:readRawAiWorkflow', id),
     convertImages: (opts) => ipcRenderer.invoke('assets:convertImages', opts),
     resizeImages: (opts) => ipcRenderer.invoke('assets:resizeImages', opts),
+    rotateImageSave: (opts) => ipcRenderer.invoke('assets:rotateImageSave', opts),
+    cropImage: (opts) => ipcRenderer.invoke('assets:cropImage', opts),
+    saveCollageImage: (req) => ipcRenderer.invoke('assets:saveCollageImage', req),
+    batchRename: (items) => ipcRenderer.invoke('assets:batchRename', items),
     pickConvertOutputDir: () => ipcRenderer.invoke('assets:pickConvertOutputDir')
   },
   groups: {
