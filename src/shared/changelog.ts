@@ -108,6 +108,19 @@ function createEntry(data: {
  */
 export const ALL_CHANGELOG_ENTRIES: VersionChangelogEntry[] = [
   createEntry({
+    version: '1.3.1',
+    title: '修复拖放素材到外部软件时偶发弹窗报错',
+    date: '2026-12-29',
+    sections: [
+      {
+        category: 'fix',
+        items: [
+          '修复向 AE 等外部软件拖放素材时，偶发弹出「Controller is already closed」主进程错误弹窗的问题：在悬停视频预览或文件读取被中途打断时立即安全停止并关闭文件句柄，不再往已关闭的通道写入数据。'
+        ]
+      }
+    ]
+  }),
+  createEntry({
     version: '1.3.0',
     title: '置顶参考浮窗（图片与视频）、视频滑扫与剪辑转 GIF、分组打包导出与最近查看',
     date: '2026-12-27',

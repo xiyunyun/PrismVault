@@ -1,7 +1,6 @@
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
-import { Readable } from 'stream'
 import { protocol } from 'electron'
 import sharp from 'sharp'
 import { getThumbCacheDir } from './db'
@@ -159,8 +158,95 @@ async function resolveCompanionModelFile(
 }
 
 function createSafeFileStream(filePath: string, options?: { start?: number; end?: number }): ReadableStream<Uint8Array> {
-  const nodeStream = fs.createReadStream(filePath, options)
-  return Readable.toWeb(nodeStream) as unknown as ReadableStream<Uint8Array>
+  let nodeStream: fs.ReadStream | null = null
+  let cleanup: (() => void) | null = null
+  let closed = false
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      const stream = fs.createReadStream(filePath, options)
+      nodeStream = stream
+
+      const detach = () => {
+        stream.off('data', onData)
+        stream.off('end', onEnd)
+        stream.off('close', onClose)
+      }
+      cleanup = detach
+
+      const onData = (chunk: Buffer | string) => {
+        if (closed) return
+        const bytes =
+          typeof chunk === 'string'
+            ? Buffer.from(chunk)
+            : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+        try {
+          controller.enqueue(bytes)
+          if (!closed && controller.desiredSize !== null && controller.desiredSize <= 0 && !stream.destroyed) {
+            stream.pause()
+          }
+        } catch {
+          closed = true
+          detach()
+          if (!stream.destroyed) stream.destroy()
+        }
+      }
+
+      const onEnd = () => {
+        if (closed) return
+        closed = true
+        detach()
+        try {
+          controller.close()
+        } catch {
+          // Controller may already be closed or canceled
+        }
+      }
+
+      const onError = (err: Error) => {
+        if (closed) return
+        closed = true
+        detach()
+        if (!stream.destroyed) stream.destroy()
+        try {
+          controller.error(err)
+        } catch {
+          // Controller may already be closed or canceled
+        }
+      }
+
+      const onClose = () => {
+        if (closed) return
+        closed = true
+        detach()
+        try {
+          controller.close()
+        } catch {
+          // Controller may already be closed or canceled
+        }
+      }
+
+      stream.on('data', onData)
+      stream.on('end', onEnd)
+      // Keep error handler attached after close so late destroy/IO errors never become uncaught exceptions
+      stream.on('error', onError)
+      stream.on('close', onClose)
+    },
+    pull() {
+      if (!closed && nodeStream && !nodeStream.destroyed) {
+        nodeStream.resume()
+      }
+    },
+    cancel() {
+      closed = true
+      cleanup?.()
+      cleanup = null
+      if (nodeStream && !nodeStream.destroyed) {
+        nodeStream.destroy()
+      }
+      nodeStream = null
+    }
+  })
 }
 
 async function ensureHighResPreview(assetId: number, filePath: string, ext: string, modifiedAt: number): Promise<string | null> {
