@@ -729,6 +729,35 @@ export interface VideoClipExportResult {
   error?: string
 }
 
+export type VideoAudioFormat = 'mp3' | 'm4a' | 'wav' | 'flac'
+
+export interface VideoAudioProbeResult {
+  hasAudio: boolean
+  audioCodec?: string
+  sampleRate?: number
+  channels?: number
+  extraMeta: AssetExtraMeta | null
+}
+
+export interface VideoAudioExportOptions {
+  assetId: number
+  format: VideoAudioFormat
+  outputMode: 'same_dir' | 'custom_path'
+  customPath?: string
+  /** Target bitrate in kbps for lossy encoding (mp3 / re-encoded m4a) */
+  bitrateKbps?: 128 | 192 | 256 | 320
+  /** For m4a output when source audio codec is already AAC: stream-copy without re-encoding */
+  aacMode?: 'copy' | 'encode'
+}
+
+export interface VideoAudioExportResult {
+  ok: boolean
+  filePath?: string
+  createdAssetId?: number
+  fileSize?: number
+  error?: string
+}
+
 export interface XiyunApi {
   sources: {
     list: () => Promise<SourceRoot[]>
@@ -786,6 +815,13 @@ export interface XiyunApi {
     saveVideoFrameAsImage: (assetId: number, pngDataUrl: string, timeSec: number) => Promise<VideoFrameCaptureResult>
     exportVideoClip: (opts: VideoClipExportOptions) => Promise<VideoClipExportResult>
     pickVideoExportPath: (opts: { defaultName: string; format: 'mp4' | 'gif' }) => Promise<string | null>
+    inspectVideoAudio: (id: number) => Promise<VideoAudioProbeResult | null>
+    exportVideoAudio: (opts: VideoAudioExportOptions) => Promise<VideoAudioExportResult>
+    pickVideoAudioExportPath: (opts: {
+      defaultName: string
+      format: VideoAudioFormat
+      assetId?: number
+    }) => Promise<string | null>
   }
   groups: {
     listTree: () => Promise<GroupNode[]>

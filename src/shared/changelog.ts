@@ -108,6 +108,19 @@ function createEntry(data: {
  */
 export const ALL_CHANGELOG_ENTRIES: VersionChangelogEntry[] = [
   createEntry({
+    version: '1.3.2',
+    title: '新增提取视频音频功能',
+    date: '2026-12-31',
+    sections: [
+      {
+        category: 'feature',
+        items: [
+          '新增提取视频音频功能：支持将带音轨的视频单独导出为 MP3（可选 128 / 192 / 320 kbps）、M4A / AAC（原音轨为 AAC 时支持极速无损直出）、WAV 或 FLAC 音频，可选择导出到原目录（自动命名为「视频原名_audio.<格式>」并自动入库、继承分组）或自选路径保存；右键菜单、视频预览操作栏和右侧信息栏均可一键打开，且仅对确认包含音轨的视频显示（老库未探测过的视频会在查看或右键时自动识别）。'
+        ]
+      }
+    ]
+  }),
+  createEntry({
     version: '1.3.1',
     title: '修复拖放素材到外部软件时偶发弹窗报错',
     date: '2026-12-29',

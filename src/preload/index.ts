@@ -49,7 +49,10 @@ const api: XiyunApi = {
     saveVideoFrameAsImage: (assetId, pngDataUrl, timeSec) =>
       ipcRenderer.invoke('assets:saveVideoFrameAsImage', assetId, pngDataUrl, timeSec),
     exportVideoClip: (opts) => ipcRenderer.invoke('assets:exportVideoClip', opts),
-    pickVideoExportPath: (opts) => ipcRenderer.invoke('assets:pickVideoExportPath', opts)
+    pickVideoExportPath: (opts) => ipcRenderer.invoke('assets:pickVideoExportPath', opts),
+    inspectVideoAudio: (id) => ipcRenderer.invoke('assets:inspectVideoAudio', id),
+    exportVideoAudio: (opts) => ipcRenderer.invoke('assets:exportVideoAudio', opts),
+    pickVideoAudioExportPath: (opts) => ipcRenderer.invoke('assets:pickVideoAudioExportPath', opts)
   },
   groups: {
     listTree: () => ipcRenderer.invoke('groups:listTree'),

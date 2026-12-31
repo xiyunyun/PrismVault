@@ -5,8 +5,15 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getClipboardDir, getDb } from '../db'
 import { assignAssetsToGroups, getAssetById, listSourceRoots } from '../db/repositories'
-import type { VideoClipExportOptions, VideoClipExportResult, VideoFrameCaptureResult } from '@shared/types'
-import { resolveFfmpeg } from './ffmpeg'
+import type {
+  VideoAudioExportOptions,
+  VideoAudioExportResult,
+  VideoAudioFormat,
+  VideoClipExportOptions,
+  VideoClipExportResult,
+  VideoFrameCaptureResult
+} from '@shared/types'
+import { probeVideo, resolveFfmpeg } from './ffmpeg'
 import { indexScanner } from './scanner'
 import { watcherManager } from './watcher'
 
@@ -248,5 +255,119 @@ export async function exportVideoClip(opts: VideoClipExportOptions): Promise<Vid
     await fsp.unlink(outPath).catch(() => undefined)
     const msg = err instanceof Error ? err.message : String(err)
     return { ok: false, error: msg.slice(0, 260) || '导出视频片段失败' }
+  }
+}
+
+const VALID_AUDIO_FORMATS = new Set<VideoAudioFormat>(['mp3', 'm4a', 'wav', 'flac'])
+const VALID_AUDIO_BITRATES = new Set<number>([128, 192, 256, 320])
+
+export async function exportVideoAudio(opts: VideoAudioExportOptions): Promise<VideoAudioExportResult> {
+  const ffmpegStatus = await resolveFfmpeg()
+  if (!ffmpegStatus.ffmpegPath) {
+    return {
+      ok: false,
+      error: '未检测到 FFmpeg，请在「设置 → 媒体与缓存」中配置 FFmpeg 路径'
+    }
+  }
+
+  const asset = getAssetById(opts.assetId)
+  if (!asset || asset.mediaType !== 'video') {
+    return { ok: false, error: '未找到对应的视频素材' }
+  }
+  if (!fs.existsSync(asset.filePath)) {
+    return { ok: false, error: '原视频文件不存在或已离线' }
+  }
+
+  const format: VideoAudioFormat = VALID_AUDIO_FORMATS.has(opts.format) ? opts.format : 'mp3'
+  const bitrateKbps = VALID_AUDIO_BITRATES.has(Number(opts.bitrateKbps)) ? Number(opts.bitrateKbps) : 192
+
+  // Double-check audio stream existence via ffprobe when available
+  const probe = await probeVideo(asset.filePath)
+  if (probe && !probe.audioCodec) {
+    return { ok: false, error: '该视频不包含音频轨道，无法提取音频' }
+  }
+
+  const sourceAudioCodec = (probe?.audioCodec || asset.extraMeta?.audioCodec || '').toLowerCase()
+  const parsed = path.parse(asset.fileName)
+
+  let outPath: string
+  if (opts.outputMode === 'custom_path') {
+    if (!opts.customPath || !opts.customPath.trim()) {
+      return { ok: false, error: '请选择输出文件路径' }
+    }
+    outPath = path.resolve(opts.customPath.trim())
+    await fsp.mkdir(path.dirname(outPath), { recursive: true })
+  } else {
+    const outDir = path.dirname(asset.filePath)
+    outPath = makeUniqueOutPath(outDir, `${parsed.name}_audio`, `.${format}`)
+  }
+
+  let args: string[]
+  if (format === 'wav') {
+    args = ['-y', '-i', asset.filePath, '-vn', '-map', '0:a:0', '-c:a', 'pcm_s16le', outPath]
+  } else if (format === 'flac') {
+    args = ['-y', '-i', asset.filePath, '-vn', '-map', '0:a:0', '-c:a', 'flac', outPath]
+  } else if (format === 'm4a') {
+    const canCopyAac = opts.aacMode === 'copy' && sourceAudioCodec === 'aac'
+    args = canCopyAac
+      ? ['-y', '-i', asset.filePath, '-vn', '-map', '0:a:0', '-c:a', 'copy', '-movflags', '+faststart', outPath]
+      : [
+          '-y',
+          '-i',
+          asset.filePath,
+          '-vn',
+          '-map',
+          '0:a:0',
+          '-c:a',
+          'aac',
+          '-b:a',
+          `${bitrateKbps}k`,
+          '-movflags',
+          '+faststart',
+          outPath
+        ]
+  } else {
+    args = ['-y', '-i', asset.filePath, '-vn', '-map', '0:a:0', '-c:a', 'libmp3lame', '-b:a', `${bitrateKbps}k`, outPath]
+  }
+
+  const targetRootId = findMatchingRootId(outPath)
+  const suppressedRoots = new Set<number>()
+  if (targetRootId != null) suppressedRoots.add(targetRootId)
+
+  try {
+    let createdAssetId: number | undefined
+    let fileSize = 0
+    await watcherManager.withSuppressedRoots(suppressedRoots, async () => {
+      await execFileAsync(ffmpegStatus.ffmpegPath!, args, {
+        timeout: 300_000,
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024
+      })
+      const st = await fsp.stat(outPath).catch(() => null)
+      if (!st || st.size === 0) {
+        throw new Error('输出音频文件为空，请检查原视频音轨或重试')
+      }
+      fileSize = st.size
+
+      if (targetRootId != null) {
+        await indexScanner.indexSingleFile(targetRootId, outPath, undefined, { allowRelink: false })
+        const foundId = findAssetIdByPath(outPath)
+        if (foundId != null) {
+          createdAssetId = foundId
+          if (opts.outputMode === 'same_dir' && asset.groupIds.length > 0) {
+            assignAssetsToGroups([foundId], asset.groupIds)
+          }
+        }
+      }
+    })
+    return { ok: true, filePath: outPath, createdAssetId, fileSize }
+  } catch (err) {
+    await fsp.unlink(outPath).catch(() => undefined)
+    const stderr = (err as { stderr?: string } | null)?.stderr || ''
+    if (/matches no streams|does not contain any stream/i.test(stderr)) {
+      return { ok: false, error: '该视频不包含音频轨道，无法提取音频' }
+    }
+    const msg = err instanceof Error ? err.message : String(err)
+    return { ok: false, error: msg.slice(0, 260) || '提取音频失败' }
   }
 }

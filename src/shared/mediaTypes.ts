@@ -391,3 +391,23 @@ export const MEDIA_TYPE_LABELS: Record<MediaType, string> = {
   model: '3D / CAD',
   other: '其他'
 }
+
+export type VideoAudioState = 'yes' | 'no' | 'unknown'
+
+/**
+ * Determines whether a video asset has an audio track based on probed metadata.
+ * - `'yes'`: ffprobe detected an audio stream (`audioCodec` is present)
+ * - `'no'`: non-video asset, or ffprobe ran on the video and found no audio stream
+ * - `'unknown'`: video has not been probed yet (e.g. indexed before FFmpeg was configured)
+ */
+export function getVideoAudioState(asset: {
+  mediaType: MediaType
+  extraMeta?: { videoCodec?: string; audioCodec?: string; fps?: number; bitrate?: number } | null
+}): VideoAudioState {
+  if (asset.mediaType !== 'video') return 'no'
+  if (asset.extraMeta?.audioCodec) return 'yes'
+  if (asset.extraMeta?.videoCodec || asset.extraMeta?.fps != null || asset.extraMeta?.bitrate != null) {
+    return 'no'
+  }
+  return 'unknown'
+}

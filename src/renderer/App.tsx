@@ -50,6 +50,9 @@ const GroupExportModal = React.lazy(() =>
 const VideoClipModal = React.lazy(() =>
   import('./components/VideoClipModal').then((m) => ({ default: m.VideoClipModal }))
 )
+const VideoAudioModal = React.lazy(() =>
+  import('./components/VideoAudioModal').then((m) => ({ default: m.VideoAudioModal }))
+)
 const DuplicateFinderModal = React.lazy(() =>
   import('./components/DuplicateFinderModal').then((m) => ({ default: m.DuplicateFinderModal }))
 )
@@ -124,6 +127,7 @@ export const App: React.FC = () => {
     hasCollageAssets,
     hasExportGroup,
     hasVideoClipModal,
+    hasVideoAudioModal,
     backdropStyle,
     backdropMotion,
     customBgPath,
@@ -164,6 +168,7 @@ export const App: React.FC = () => {
       hasCollageAssets: s.collageAssetIds.length > 0,
       hasExportGroup: s.exportGroupNode != null,
       hasVideoClipModal: s.videoClipModal != null,
+      hasVideoAudioModal: s.videoAudioModal != null,
       backdropStyle: s.settings.backdropStyle,
       backdropMotion: s.settings.backdropMotion,
       customBgPath: s.settings.customBgPath,
@@ -846,6 +851,7 @@ export const App: React.FC = () => {
         {hasCollageAssets && <CollageModal />}
         {hasExportGroup && <GroupExportModal />}
         {hasVideoClipModal && <VideoClipModal />}
+        {hasVideoAudioModal && <VideoAudioModal />}
       </Suspense>
       <ConfirmDialog />
       <ClipboardSourceRemoveDialog />

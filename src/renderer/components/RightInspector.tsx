@@ -52,6 +52,7 @@ import {
   formatDateTime,
   formatDuration,
   formatFileSize,
+  getVideoAudioState,
   isArchiveExt,
   isCadExt,
   isFontExt,
@@ -79,6 +80,7 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
     openCollage,
     openBatchRename,
     openVideoClip,
+    openVideoAudio,
     toggleFavorite,
     setColorHex,
     updateAssetNoteLocal,
@@ -101,6 +103,7 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
       openCollage: s.openCollage,
       openBatchRename: s.openBatchRename,
       openVideoClip: s.openVideoClip,
+      openVideoAudio: s.openVideoAudio,
       toggleFavorite: s.toggleFavorite,
       setColorHex: s.setColorHex,
       updateAssetNoteLocal: s.updateAssetNoteLocal,
@@ -186,6 +189,24 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
       cancelled = true
     }
   }, [singleAsset?.id, singleAsset?.mediaType, singleAsset?.status, singleAsset?.ext, singleAsset?.extraMeta?.metaInspectedV2, patchAssetMeta])
+
+  // On-demand audio track probe for legacy videos indexed before FFmpeg was configured
+  useEffect(() => {
+    if (!singleAsset || singleAsset.mediaType !== 'video' || singleAsset.status === 'missing') return
+    if (getVideoAudioState(singleAsset) !== 'unknown') return
+    let cancelled = false
+    window.api.assets
+      .inspectVideoAudio(singleAsset.id)
+      .then((res) => {
+        if (!cancelled && res?.extraMeta) {
+          patchAssetMeta(singleAsset.id, res.extraMeta, singleAsset.textSnippet)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [singleAsset?.id, singleAsset?.mediaType, singleAsset?.status, singleAsset?.extraMeta?.videoCodec, singleAsset?.extraMeta?.audioCodec, patchAssetMeta])
 
   // Sync external note updates (e.g. duplicate merge or batch append) when user has no unsaved local edits
   useEffect(() => {
@@ -1091,6 +1112,22 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({ width
               <Scissors className="w-3.5 h-3.5" />
               <span>裁切 / 转 GIF</span>
             </button>
+            {getVideoAudioState(asset) === 'yes' && (
+              <button
+                type="button"
+                onClick={() => openVideoAudio(asset.id)}
+                className="col-span-2 h-8 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--accent)'
+                }}
+                title="单独提取并导出视频中的音频轨道"
+              >
+                <Music className="w-3.5 h-3.5" />
+                <span>提取音频</span>
+              </button>
+            )}
           </div>
         )}
 

@@ -177,6 +177,7 @@ interface LibraryState {
   collageAssetIds: number[]
   exportGroupNode: GroupNode | null
   videoClipModal: { assetId: number; initialStart?: number; initialEnd?: number } | null
+  videoAudioModal: { assetId: number } | null
   duplicatesOpen: boolean
   internalDragAssetIds: number[]
   settingsOpen: boolean
@@ -263,6 +264,8 @@ interface LibraryState {
   closeGroupExport: () => void
   openVideoClip: (assetId: number, initialStart?: number, initialEnd?: number) => void
   closeVideoClip: () => void
+  openVideoAudio: (assetId: number) => void
+  closeVideoAudio: () => void
   openDuplicates: () => void
   closeDuplicates: () => void
   setInternalDragAssetIds: (ids: number[]) => void
@@ -396,6 +399,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   collageAssetIds: [],
   exportGroupNode: null,
   videoClipModal: null,
+  videoAudioModal: null,
   duplicatesOpen: false,
   internalDragAssetIds: [],
   settingsOpen: false,
@@ -1029,6 +1033,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   openVideoClip: (assetId, initialStart, initialEnd) =>
     set({ videoClipModal: { assetId, initialStart, initialEnd } }),
   closeVideoClip: () => set({ videoClipModal: null }),
+
+  openVideoAudio: (assetId) => set({ videoAudioModal: { assetId } }),
+  closeVideoAudio: () => set({ videoAudioModal: null }),
 
   openDuplicates: () => set({ duplicatesOpen: true }),
   closeDuplicates: () => set({ duplicatesOpen: false }),

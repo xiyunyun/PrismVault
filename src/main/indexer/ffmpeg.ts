@@ -81,6 +81,8 @@ export interface VideoProbeInfo {
   fps?: number
   videoCodec?: string
   audioCodec?: string
+  sampleRate?: number
+  channels?: number
   bitrate?: number
 }
 
@@ -100,6 +102,8 @@ export async function probeVideo(filePath: string): Promise<VideoProbeInfo | nul
         codec_name?: string
         width?: number
         height?: number
+        sample_rate?: string | number
+        channels?: number
         r_frame_rate?: string
         avg_frame_rate?: string
         duration?: string
@@ -141,6 +145,10 @@ export async function probeVideo(filePath: string): Promise<VideoProbeInfo | nul
       ;[width, height] = [height, width]
     }
 
+    const rawSampleRate = aStream?.sample_rate != null ? Number(aStream.sample_rate) : undefined
+    const sampleRate = rawSampleRate != null && Number.isFinite(rawSampleRate) && rawSampleRate > 0 ? rawSampleRate : undefined
+    const channels = aStream?.channels != null && Number.isFinite(aStream.channels) && aStream.channels > 0 ? aStream.channels : undefined
+
     return {
       width,
       height,
@@ -148,6 +156,8 @@ export async function probeVideo(filePath: string): Promise<VideoProbeInfo | nul
       fps,
       videoCodec: vStream?.codec_name,
       audioCodec: aStream?.codec_name,
+      sampleRate,
+      channels,
       bitrate: bitrate != null && Number.isFinite(bitrate) ? bitrate : undefined
     }
   } catch {

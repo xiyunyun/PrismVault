@@ -48,6 +48,7 @@ import { detectImageTransparency } from '../utils/imageAlpha'
 import {
   formatDuration,
   formatFileSize,
+  getVideoAudioState,
   is3DModelExt,
   isAiVectorExt,
   isArchiveExt,
@@ -553,8 +554,10 @@ export const InlinePreview: React.FC = () => {
     setPreviewAssetId,
     openImageCrop,
     openVideoClip,
+    openVideoAudio,
     toggleFavorite,
     patchThumbReady,
+    patchAssetMeta,
     refreshMetadata,
     refreshAssets,
     showToast,
@@ -571,8 +574,10 @@ export const InlinePreview: React.FC = () => {
       setPreviewAssetId: s.setPreviewAssetId,
       openImageCrop: s.openImageCrop,
       openVideoClip: s.openVideoClip,
+      openVideoAudio: s.openVideoAudio,
       toggleFavorite: s.toggleFavorite,
       patchThumbReady: s.patchThumbReady,
+      patchAssetMeta: s.patchAssetMeta,
       refreshMetadata: s.refreshMetadata,
       refreshAssets: s.refreshAssets,
       showToast: s.showToast,
@@ -630,6 +635,24 @@ export const InlinePreview: React.FC = () => {
       }
     }
   }, [asset?.id, asset?.mediaType])
+
+  // Lazily probe video audio stream for legacy videos indexed before FFmpeg was configured
+  useEffect(() => {
+    if (!asset || asset.mediaType !== 'video' || asset.status === 'missing') return
+    if (getVideoAudioState(asset) !== 'unknown') return
+    let cancelled = false
+    window.api.assets
+      .inspectVideoAudio(asset.id)
+      .then((res) => {
+        if (!cancelled && res?.extraMeta) {
+          patchAssetMeta(asset.id, res.extraMeta, asset.textSnippet)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [asset?.id, asset?.mediaType, asset?.status, asset?.extraMeta?.videoCodec, asset?.extraMeta?.audioCodec, patchAssetMeta])
 
   // Edge floating navigation buttons with 2-second auto-fade
   const [showLeftEdge, setShowLeftEdge] = useState(false)
@@ -1300,6 +1323,18 @@ export const InlinePreview: React.FC = () => {
                   <Scissors className="w-3 h-3" />
                   <span>裁切 / 转 GIF</span>
                 </button>
+                {getVideoAudioState(asset) === 'yes' && (
+                  <button
+                    type="button"
+                    onClick={() => openVideoAudio(asset.id)}
+                    className="h-6 px-2.5 rounded border flex items-center gap-1 hover:bg-[var(--bg-hover)] cursor-pointer font-medium"
+                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+                    title="单独提取并导出视频中的音频轨道"
+                  >
+                    <Music className="w-3 h-3" />
+                    <span>提取音频</span>
+                  </button>
+                )}
               </div>
               {videoMarkers.length > 0 && (
                 <div

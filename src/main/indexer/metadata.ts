@@ -180,6 +180,8 @@ export async function extractAssetMetadata(
         fps: info.fps,
         videoCodec: info.videoCodec,
         audioCodec: info.audioCodec,
+        sampleRate: info.sampleRate,
+        channels: info.channels,
         bitrate: info.bitrate
       },
       textSnippet: null

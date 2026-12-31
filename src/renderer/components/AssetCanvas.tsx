@@ -17,6 +17,7 @@ import {
   Heart,
   Image as ImageIcon,
   ImageDown,
+  Music,
   Pin,
   Plus,
   RefreshCw,
@@ -33,7 +34,7 @@ import { AssetCard } from './AssetCard'
 import { AppLogo } from './AppLogo'
 import { SubfolderGridSection } from './SubfolderGridSection'
 import { flattenGroupTree, getFileMediaUrl, GROUP_COLORS } from '../utils/mediaUrl'
-import { isArchiveExt, isHdriExt, isPdfExt } from '@shared/mediaTypes'
+import { getVideoAudioState, isArchiveExt, isHdriExt, isPdfExt } from '@shared/mediaTypes'
 import type { Asset, GridAspectRatio, GroupNode } from '@shared/types'
 
 const GAP = 16
@@ -146,6 +147,9 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
     openImageResize,
     openBatchRename,
     openVideoClip,
+    openVideoAudio,
+    patchAssetMeta,
+    assetById,
     refreshMetadata,
     internalDragAssetIds,
     setInternalDragAssetIds,
@@ -205,6 +209,9 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
       openImageResize: s.openImageResize,
       openBatchRename: s.openBatchRename,
       openVideoClip: s.openVideoClip,
+      openVideoAudio: s.openVideoAudio,
+      patchAssetMeta: s.patchAssetMeta,
+      assetById: s.assetById,
       refreshMetadata: s.refreshMetadata,
       internalDragAssetIds: s.internalDragAssetIds,
       setInternalDragAssetIds: s.setInternalDragAssetIds,
@@ -992,7 +999,7 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
       }
       cancelCloseGroupMenu()
       setGroupMenuSearch('')
-      const menuH = 460
+      const menuH = getVideoAudioState(asset) === 'yes' ? 496 : 460
       const x = Math.max(VIEWPORT_PAD, Math.min(e.clientX, window.innerWidth - MAIN_MENU_W - VIEWPORT_PAD))
       const y = Math.max(VIEWPORT_PAD, Math.min(e.clientY, window.innerHeight - menuH - VIEWPORT_PAD))
       setContextMenu({
@@ -1003,8 +1010,18 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
         hoveredGroupPath: [],
         columnAnchorYs: []
       })
+      if (asset.mediaType === 'video' && getVideoAudioState(asset) === 'unknown') {
+        window.api.assets
+          .inspectVideoAudio(asset.id)
+          .then((res) => {
+            if (res?.extraMeta) {
+              patchAssetMeta(asset.id, res.extraMeta, asset.textSnippet)
+            }
+          })
+          .catch(() => undefined)
+      }
     },
-    [selectAsset, cancelCloseGroupMenu]
+    [selectAsset, cancelCloseGroupMenu, patchAssetMeta]
   )
 
   const handleToggleAudioPlay = useCallback(
@@ -1595,6 +1612,21 @@ export const AssetCanvas: React.FC<AssetCanvasProps> = React.memo(({ hidden = fa
                     <Scissors className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                     <span>裁切片段 / 转 GIF...</span>
                   </button>
+                  {getVideoAudioState(assetById.get(contextMenu.asset.id) ?? contextMenu.asset) === 'yes' && (
+                    <button
+                      type="button"
+                      onMouseEnter={scheduleCloseGroupMenu}
+                      onClick={() => {
+                        const targetId = contextMenu.asset.id
+                        setContextMenu(null)
+                        openVideoAudio(targetId)
+                      }}
+                      className="w-full px-3 h-9 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                    >
+                      <Music className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      <span>提取音频...</span>
+                    </button>
+                  )}
                 </>
               )}
 

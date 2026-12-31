@@ -62,7 +62,7 @@ import { computeFullFileSha256, FULL_HASH_THRESHOLD_BYTES } from '../indexer/fin
 import { thumbnailQueue } from '../indexer/thumbnailer'
 import { extractDominantColors } from '../indexer/colorExtractor'
 import { watcherManager } from '../indexer/watcher'
-import { resolveFfmpeg } from '../indexer/ffmpeg'
+import { probeVideo, resolveFfmpeg } from '../indexer/ffmpeg'
 import { parseCadForPreview } from '../indexer/cad'
 import { renderPsdToPngBuffer } from '../indexer/psd'
 import { decodeTextBuffer, isCadExt, isHdriExt, isHeicExt, isPdfLikeExt, isPsdExt, isRawImageExt, isTgaExt, stripThumbVersion } from '@shared/mediaTypes'
@@ -71,7 +71,7 @@ import { extractExifMeta } from '../indexer/rawExif'
 import { listArchiveEntries, readOfficeDocument } from '../indexer/zipArchive'
 import { decodeHdrToRgba, decodeTgaToRgba } from '../indexer/textureDecoder'
 import { exportGroupAssets, sanitizeExportSegment } from '../indexer/groupExporter'
-import { exportVideoClip, saveVideoFrameAsImage } from '../indexer/videoTools'
+import { exportVideoAudio, exportVideoClip, saveVideoFrameAsImage } from '../indexer/videoTools'
 import {
   commitClipboardImport,
   getClipboardStats,
@@ -126,6 +126,8 @@ import type {
   ImageResizeOptions,
   ImageRotateSaveOptions,
   CollageSaveRequest,
+  VideoAudioExportOptions,
+  VideoAudioFormat,
   VideoClipExportOptions,
   MoveThumbCacheResult,
   TextContentResult
@@ -838,6 +840,84 @@ export function registerIpcHandlers(): void {
         title: ext === 'gif' ? '选择 GIF 动图保存位置' : '选择 MP4 片段保存位置',
         defaultPath: sanitizeExportSegment(opts.defaultName || `clip.${ext}`),
         filters: [{ name: ext === 'gif' ? 'GIF 动图' : 'MP4 视频', extensions: [ext] }]
+      })
+      if (result.canceled || !result.filePath) return null
+      return path.resolve(result.filePath)
+    }
+  )
+
+  ipcMain.handle('assets:inspectVideoAudio', async (_e, id: number) => {
+    const asset = getAssetById(id)
+    if (!asset || asset.mediaType !== 'video' || !fs.existsSync(asset.filePath)) {
+      return null
+    }
+    const info = await probeVideo(asset.filePath)
+    if (!info) return null
+
+    const nextMeta: AssetExtraMeta = { ...(asset.extraMeta ?? {}) }
+    if (info.fps != null) nextMeta.fps = info.fps
+    if (info.videoCodec) nextMeta.videoCodec = info.videoCodec
+    if (info.bitrate != null) nextMeta.bitrate = info.bitrate
+    if (info.audioCodec) {
+      nextMeta.audioCodec = info.audioCodec
+      if (info.sampleRate != null) nextMeta.sampleRate = info.sampleRate
+      else delete nextMeta.sampleRate
+      if (info.channels != null) nextMeta.channels = info.channels
+      else delete nextMeta.channels
+    } else {
+      delete nextMeta.audioCodec
+      delete nextMeta.sampleRate
+      delete nextMeta.channels
+    }
+
+    getDb()
+      .prepare('UPDATE assets SET extra_meta = ? WHERE id = ?')
+      .run(JSON.stringify(nextMeta), asset.id)
+
+    return {
+      hasAudio: Boolean(info.audioCodec),
+      audioCodec: info.audioCodec,
+      sampleRate: info.sampleRate,
+      channels: info.channels,
+      extraMeta: nextMeta
+    }
+  })
+
+  ipcMain.handle('assets:exportVideoAudio', async (_e, opts: VideoAudioExportOptions) => {
+    const res = await exportVideoAudio(opts)
+    if (res.ok && res.createdAssetId != null) {
+      broadcast('event:assets-changed', undefined, { invalidateProtocol: true })
+    }
+    return res
+  })
+
+  ipcMain.handle(
+    'assets:pickVideoAudioExportPath',
+    async (_e, opts: { defaultName: string; format: VideoAudioFormat; assetId?: number }) => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      const filterMap: Record<VideoAudioFormat, { name: string; title: string }> = {
+        mp3: { name: 'MP3 音频', title: '选择 MP3 音频保存位置' },
+        m4a: { name: 'M4A 音频', title: '选择 M4A 音频保存位置' },
+        wav: { name: 'WAV 无损音频', title: '选择 WAV 无损音频保存位置' },
+        flac: { name: 'FLAC 无损音频', title: '选择 FLAC 无损音频保存位置' }
+      }
+      const format: VideoAudioFormat = opts.format in filterMap ? opts.format : 'mp3'
+      const meta = filterMap[format]
+      const safeName = sanitizeExportSegment(opts.defaultName || `audio.${format}`)
+      let defaultPath = safeName
+      if (opts.assetId != null) {
+        const asset = getAssetById(opts.assetId)
+        if (asset?.filePath) {
+          const dir = path.dirname(asset.filePath)
+          if (fs.existsSync(dir)) {
+            defaultPath = path.join(dir, safeName)
+          }
+        }
+      }
+      const result = await dialog.showSaveDialog(win, {
+        title: meta.title,
+        defaultPath,
+        filters: [{ name: meta.name, extensions: [format] }]
       })
       if (result.canceled || !result.filePath) return null
       return path.resolve(result.filePath)
